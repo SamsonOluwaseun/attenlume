@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:attenlume/domain/transcription/transcription_engine.dart';
@@ -277,50 +278,47 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
       );
       final totalSamples = dataBytes ~/ 2;
       final segments = <WhisperSegment>[];
-      final handle = wav.openSync();
-      try {
-        Int16List read(int start, int count) {
-          handle.setPositionSync(dataOffset + start * 2);
-          final bytes = handle.readSync(count * 2);
-          // A fresh buffer from offset 0; WAV PCM is little-endian, as are
-          // Android, Windows and iOS devices.
-          return bytes.buffer.asInt16List(0, bytes.length ~/ 2);
-        }
-
-        for (final (start, end) in planWindows(totalSamples, read)) {
-          _checkCancelled();
-          final pcm = read(start, end - start);
-          final samples = Float32List(pcm.length);
-          for (var i = 0; i < pcm.length; i++) {
-            samples[i] = pcm[i] / 32768;
-          }
-          final result = await loaded.transcribe(
-            samples,
-            config: config,
-            onProgress: (percent) {
-              if (!_isCancelled && !_disposed) {
-                final done = start + (end - start) * (percent / 100);
-                onProgress((done / totalSamples).clamp(0, 1));
-              }
-            },
+      // Reading and converting ten minutes of audio is heavy, so it runs in
+      // a worker isolate and the screen, progress and Stop stay responsive.
+      final wavPath = wav.path;
+      final windows = await _planWindowsOffThread(
+        wavPath,
+        dataOffset,
+        totalSamples,
+      );
+      for (final (start, end) in windows) {
+        _checkCancelled();
+        final samples = await _windowSamplesOffThread(
+          wavPath,
+          dataOffset,
+          start,
+          end,
+        );
+        _checkCancelled();
+        final result = await loaded.transcribe(
+          samples,
+          config: config,
+          onProgress: (percent) {
+            if (!_isCancelled && !_disposed) {
+              final done = start + (end - start) * (percent / 100);
+              onProgress((done / totalSamples).clamp(0, 1));
+            }
+          },
+        );
+        _checkCancelled();
+        final shift = Duration(microseconds: start * 1000000 ~/ _sampleRate);
+        for (final segment in alignToSpeech(
+          result.segments,
+          result.vadSegments,
+        )) {
+          segments.add(
+            WhisperSegment(
+              text: segment.text,
+              start: segment.start + shift,
+              end: segment.end + shift,
+            ),
           );
-          _checkCancelled();
-          final shift = Duration(microseconds: start * 1000000 ~/ _sampleRate);
-          for (final segment in alignToSpeech(
-            result.segments,
-            result.vadSegments,
-          )) {
-            segments.add(
-              WhisperSegment(
-                text: segment.text,
-                start: segment.start + shift,
-                end: segment.end + shift,
-              ),
-            );
-          }
         }
-      } finally {
-        handle.closeSync();
       }
       _checkCancelled();
       onProgress(1);
@@ -460,3 +458,55 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
     handle.closeSync();
   }
 }
+
+/// Reads [count] 16-bit samples from [start] of the PCM data at [dataOffset].
+Int16List _readPcm(
+  RandomAccessFile file,
+  int dataOffset,
+  int start,
+  int count,
+) {
+  file.setPositionSync(dataOffset + start * 2);
+  final bytes = file.readSync(count * 2);
+  // A fresh buffer from offset 0; WAV PCM is little-endian, as are Android,
+  // Windows and iOS devices.
+  return bytes.buffer.asInt16List(0, bytes.length ~/ 2);
+}
+
+/// [planWindows] over the WAV at [path], in a worker isolate (P2-15).
+Future<List<(int, int)>> _planWindowsOffThread(
+  String path,
+  int dataOffset,
+  int totalSamples,
+) => Isolate.run(() {
+  final file = File(path).openSync();
+  try {
+    return planWindows(
+      totalSamples,
+      (start, count) => _readPcm(file, dataOffset, start, count),
+    );
+  } finally {
+    file.closeSync();
+  }
+});
+
+/// One window of the WAV at [path] as Whisper's float samples, read and
+/// converted in a worker isolate; the result is handed back without a copy.
+Future<Float32List> _windowSamplesOffThread(
+  String path,
+  int dataOffset,
+  int start,
+  int end,
+) => Isolate.run(() {
+  final file = File(path).openSync();
+  try {
+    final pcm = _readPcm(file, dataOffset, start, end - start);
+    final samples = Float32List(pcm.length);
+    for (var i = 0; i < pcm.length; i++) {
+      samples[i] = pcm[i] / 32768;
+    }
+    return samples;
+  } finally {
+    file.closeSync();
+  }
+});
