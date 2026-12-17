@@ -123,23 +123,33 @@ class _CrashRecoveryGateState extends ConsumerState<CrashRecoveryGate> {
   @override
   void initState() {
     super.initState();
+    final settlement = ref.read(recoverySettlementProvider);
     ref.listenManual(crashRecoveryReportProvider, (_, next) {
+      if (_shown || next.isLoading) return;
       final report = next.value;
-      if (_shown || report == null || !report.needsPrompt) return;
+      if (next.hasError || report == null || !report.needsPrompt) {
+        settlement.settle();
+        return;
+      }
       _shown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _prompt(report));
     }, fireImmediately: true);
   }
 
   Future<void> _prompt(RecoveryReport report) async {
-    if (!mounted) return;
-    final carryOn = await CrashRecoveryDialog.show(context, report);
-    if (carryOn == null || !mounted) return;
-    await startRecordingFromUi(
-      context,
-      ref.read(oneActiveCoordinatorProvider),
-      carryOn,
-    );
+    final settlement = ref.read(recoverySettlementProvider);
+    try {
+      if (!mounted) return;
+      final carryOn = await CrashRecoveryDialog.show(context, report);
+      if (carryOn == null || !mounted) return;
+      await startRecordingFromUi(
+        context,
+        ref.read(oneActiveCoordinatorProvider),
+        carryOn,
+      );
+    } finally {
+      settlement.settle();
+    }
   }
 
   @override

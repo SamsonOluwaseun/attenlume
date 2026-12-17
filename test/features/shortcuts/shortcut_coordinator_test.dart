@@ -336,6 +336,53 @@ void main() {
       },
     );
 
+    testWidgets('P1-61 FR-REC-08 a cold-start record shortcut waits for the '
+        'crash recovery dialog', (tester) async {
+      final conf = await t.conference(name: 'Samlytics Conference 2026');
+      fakeBridge.initial = ShortcutCommand.parse(
+        Uri.parse('attenlume://record?source=tile'),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async =>
+                  const RecoveryReport(unlinkedFiles: ['left-behind.m4a']),
+            ),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // The dialog is up and nothing has been started behind it.
+      expect(find.byKey(const Key('crash-recovery-dialog')), findsOneWidget);
+      expect(find.byType(RecordingScreen, skipOffstage: false), findsNothing);
+      expect(await t.activities.listSummariesForConference(conf.id), isEmpty);
+
+      await tester.tap(find.byKey(const Key('crash-recovery-ok')));
+      await tester.pumpAndSettle();
+
+      // Then the shortcut runs.
+      expect(find.byKey(const Key('crash-recovery-dialog')), findsNothing);
+      expect(
+        await t.activities.listSummariesForConference(conf.id),
+        hasLength(1),
+      );
+      expect(find.byType(RecordingScreen, skipOffstage: false), findsOneWidget);
+      if (find
+          .byKey(const Key('policy-reminder-cancel'))
+          .evaluate()
+          .isNotEmpty) {
+        await tester.tap(find.byKey(const Key('policy-reminder-cancel')));
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets(
       'P2-03 cold start with initial shortcut command opens ConferenceWizardScreen when no conference exists',
       (tester) async {

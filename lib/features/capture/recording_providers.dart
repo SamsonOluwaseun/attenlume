@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -284,6 +285,25 @@ final crashRecoveryServiceProvider = Provider<CrashRecoveryService>(
     mediaRoot: ref.watch(mediaRootProvider),
     recorderStatus: () => ref.read(recordingServiceProvider).status,
   ),
+);
+
+/// Settles once crash recovery is dealt with on this start: nothing to
+/// show, or the user has answered the recovery dialog (and any recording
+/// they chose to carry on has started). Shortcuts wait for it, so a record
+/// shortcut never starts a recording behind the dialog [P1-61, FR-REC-08].
+class RecoverySettlement {
+  final _settled = Completer<void>();
+
+  Future<void> get settled => _settled.future;
+  bool get isSettled => _settled.isCompleted;
+
+  void settle() {
+    if (!_settled.isCompleted) _settled.complete();
+  }
+}
+
+final recoverySettlementProvider = Provider<RecoverySettlement>(
+  (ref) => RecoverySettlement(),
 );
 
 /// Runs recovery once per app start. The `CrashRecoveryGate` shows the

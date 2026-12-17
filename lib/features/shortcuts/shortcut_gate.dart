@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../domain/services/crash_recovery_service.dart';
 import '../../platform/shortcuts/shortcut_command.dart';
+import '../capture/recording_providers.dart';
 import 'shortcut_providers.dart';
 
 /// Listens for shortcut triggers (launcher shortcuts, Quick Settings tile,
@@ -40,8 +42,24 @@ class _ShortcutGateState extends ConsumerState<ShortcutGate> {
   }
 
   Future<void> _handleCommand(ShortcutCommand command) async {
+    await _recoveryDealtWith();
+    if (!mounted) return;
     final coordinator = ref.read(shortcutCoordinatorProvider);
     await coordinator.handleCommand(command);
+  }
+
+  /// Crash recovery checks the last recording on start and may ask the user
+  /// about it; a shortcut waits until that is done, so it never starts a
+  /// recording behind the dialog or while recovery reads the files [P1-61].
+  Future<void> _recoveryDealtWith() async {
+    RecoveryReport report;
+    try {
+      report = await ref.read(crashRecoveryReportProvider.future);
+    } on Object {
+      return;
+    }
+    if (!report.needsPrompt || !mounted) return;
+    await ref.read(recoverySettlementProvider).settled;
   }
 
   @override
