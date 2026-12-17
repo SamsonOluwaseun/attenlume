@@ -756,7 +756,7 @@ void _longRecordingTests() {
         (start, count) => Int16List.sublistView(pcm, start, start + count);
 
     test('a segment rolled at 10 minutes and a moment stays one window', () {
-      final total = (10 * 60 + 0.4) * 16000;
+      const total = (10 * 60 + 0.4) * 16000;
       expect(planWindows(total.round(), (_, _) => fail('no cut needed')), [
         (0, total.round()),
       ]);

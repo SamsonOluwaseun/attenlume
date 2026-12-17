@@ -239,11 +239,20 @@ class TranscriptionController extends ChangeNotifier {
     var namesFailed = false;
     // Parts (1-based) that failed; the others carry on (P2-15).
     final failed = <int>[];
+    var saved = 0;
     await _run(() async {
       for (var index = 0; index < requested.length; index++) {
         _checkActive(inference: true);
         try {
-          namesFailed |= await _transcribeOne(requested, index);
+          switch (await _transcribeOne(requested, index)) {
+            case _PartResult.saved:
+              saved++;
+            case _PartResult.savedNamesFailed:
+              saved++;
+              namesFailed = true;
+            case _PartResult.silent:
+              break;
+          }
         } on TranscriptionCancelledException {
           rethrow;
         } on Object {
@@ -257,10 +266,11 @@ class TranscriptionController extends ChangeNotifier {
         final which = failed.length == 1
             ? 'Part ${failed.single}'
             : 'Parts ${failed.join(', ')}';
-        message = failed.length == requested.length
+        // Only parts with saved text count; a silent part saved nothing.
+        message = saved == 0
             ? 'Transcription could not finish. Your audio and saved text '
                   'are kept. Check model storage and try again.'
-            : 'Transcript saved for ${requested.length - failed.length} of '
+            : 'Transcript saved for $saved of '
                   '${requested.length} parts. $which could not be '
                   'transcribed; the audio is kept. Transcribe again to retry '
                   '${failed.length == 1 ? 'it' : 'them'}.';
@@ -274,8 +284,7 @@ class TranscriptionController extends ChangeNotifier {
   }
 
   /// Transcribes part [index] of [requested] unless it is already saved.
-  /// Returns true when the session-name corrections could not be saved.
-  Future<bool> _transcribeOne(
+  Future<_PartResult> _transcribeOne(
     List<TranscriptionSource> requested,
     int index,
   ) async {
@@ -289,7 +298,7 @@ class TranscriptionController extends ChangeNotifier {
     _checkActive(inference: true);
     if (saved.document != null) {
       _upsert([saved.document!]);
-      return false;
+      return _PartResult.saved;
     }
     if (saved.state != TranscriptLoadState.missing) {
       throw StateError('Saved transcript could not be read; it was kept.');
@@ -304,7 +313,7 @@ class TranscriptionController extends ChangeNotifier {
       _checkActive(inference: true);
       if (spans.isEmpty) {
         message = 'No speech was recognised in this recording.';
-        return false;
+        return _PartResult.silent;
       }
       final document = TranscriptDocument(
         activityId: source.activityId,
@@ -340,7 +349,7 @@ class TranscriptionController extends ChangeNotifier {
       // A completed atomic write remains visible even if Off arrived during it.
       _upsert([persisted]);
       _checkActive(inference: true);
-      return namesFailed;
+      return namesFailed ? _PartResult.savedNamesFailed : _PartResult.saved;
     } finally {
       try {
         await engine.dispose();
@@ -440,3 +449,6 @@ class TranscriptionController extends ChangeNotifier {
     super.dispose();
   }
 }
+
+/// What happened to one part of a transcription job (P2-15).
+enum _PartResult { saved, savedNamesFailed, silent }

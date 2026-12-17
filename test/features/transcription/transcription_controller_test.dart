@@ -48,6 +48,9 @@ class _Engine implements TranscriptionEngine {
 
   /// Audio paths that fail with an engine error (P2-15).
   final failing = <String>{};
+
+  /// Audio paths in which no speech is recognised.
+  final silent = <String>{};
   final heard = <String>[];
   int cancellations = 0;
   int disposals = 0;
@@ -63,6 +66,7 @@ class _Engine implements TranscriptionEngine {
     if (failing.contains(audioPath)) {
       throw StateError('Synthetic decoder failure');
     }
+    if (silent.contains(audioPath)) return const [];
     return gate?.future ??
         [
           TranscriptSpan(
@@ -356,6 +360,28 @@ void main() {
     expect(engine.heard, ['part-1.m4a'], reason: 'saved parts are reused');
     expect(controller.documents.length, 3);
     expect(controller.message, startsWith('Transcript saved.'));
+  });
+
+  test('P2-15 a silent part is not counted as saved (Codex round 1)', () async {
+    await controller.setEnabled(true);
+    await controller.install();
+    final parts = [
+      for (var i = 0; i < 3; i++)
+        TranscriptionSource(
+          activityId: 'activity',
+          segmentId: 'segment-$i',
+          audioPath: 'part-$i.m4a',
+        ),
+    ];
+    engine.silent.add('part-0.m4a');
+    engine.failing.add('part-1.m4a');
+    await controller.transcribe(parts.take(2).toList());
+    expect(controller.documents, isEmpty);
+    expect(controller.message, contains('could not finish'));
+
+    await controller.transcribe(parts);
+    expect(controller.documents.map((d) => d.segmentId), ['segment-2']);
+    expect(controller.message, contains('saved for 1 of 3 parts'));
   });
 
   test('P2-15 every part failing keeps the general failure message', () async {
