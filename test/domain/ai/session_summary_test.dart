@@ -737,6 +737,53 @@ Some chatter the model added.
       },
     );
 
+    test('P3-13 [FR-AI-02] last-resort trimming thins the notes across the '
+        'whole session: questions first, never a block from either end', () {
+      // Five parts of eight minutes; long, equal-length lines.
+      final notes = [
+        for (var part = 0; part < 5; part++) ...[
+          'PART SUMMARY: Part $part ${'covers ideas ' * 12}',
+          for (var k = 0; k < 6; k++)
+            '[${formatSummaryTime(Duration(minutes: part * 8 + k))}] '
+                'POINT: idea $part.$k ${'detail ' * 12}',
+          'QUESTION: question $part?',
+        ],
+      ];
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
+      final budget = tokens(notes) ~/ 2;
+
+      final fitted = SessionSummariser.fitNotes(notes, budget);
+
+      expect(tokens(fitted), lessThanOrEqualTo(budget));
+      expect(fitted.where((l) => l.startsWith('QUESTION:')), isEmpty);
+      // Every part's summary is kept, and points remain from the first and
+      // the last part.
+      for (var part = 0; part < 5; part++) {
+        expect(fitted, contains(startsWith('PART SUMMARY: Part $part ')));
+      }
+      expect(fitted, contains(contains('idea 0.')));
+      expect(fitted, contains(contains('idea 4.')));
+      // Order is kept.
+      expect(fitted, orderedEquals(notes.where(fitted.contains)));
+    });
+
+    test('P3-13 a budget only part summaries can meet thins them evenly', () {
+      final notes = [
+        for (var part = 0; part < 8; part++)
+          'PART SUMMARY: Part $part ${'same length text ' * 10}',
+      ];
+      final fitted = SessionSummariser.fitNotes(
+        notes,
+        notes.fold(0, (n, l) => n + estimateTokens(l) + 1) ~/ 2,
+      );
+      expect(fitted, contains(startsWith('PART SUMMARY: Part 0 ')));
+      expect(fitted.length, inInclusiveRange(3, 4));
+      // No two dropped parts in a row at the start.
+      expect(fitted.take(2).any((l) => l.contains('Part 1 ')), isFalse);
+      expect(fitted[1], startsWith('PART SUMMARY: Part 2 '));
+    });
+
     test('P3-02 no transcript means no request', () async {
       final engine = FakeTextGenerationEngine(respond: (_) => '');
       await expectLater(

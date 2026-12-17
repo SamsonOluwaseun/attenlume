@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../ai/session_material.dart';
 import '../ai/session_summary.dart';
 import '../ai/summary_prompt.dart';
@@ -147,9 +149,7 @@ class SessionSummariser {
       );
       for (var round = 0; _tokens(notes) > budget; round++) {
         if (round == _maxCombineRounds) {
-          final (fitted, dropped) = _fit(notes, budget);
-          notes = fitted;
-          leftOut += dropped;
+          notes = fitNotes(notes, budget);
           break;
         }
         final next = <String>[];
@@ -245,31 +245,42 @@ class SessionSummariser {
     ];
   }
 
-  /// Last resort after the combine rounds: drops lines until the notes fit,
-  /// questions first, then the longest point, so no stretch of the session
-  /// (in particular its end) is dropped as a block (P3-13). Returns the
-  /// fitted notes and how many lines were dropped.
-  static (List<String>, int) _fit(List<String> lines, int budget) {
+  /// Last resort after the combine rounds: thins the notes until they fit.
+  /// Questions go first, then every other point or follow-up, then every
+  /// other part summary, so the notes keep covering the whole session and
+  /// no stretch of it (start or end) is dropped as a block (P3-13). These
+  /// are not counted in `leftOut`, which means untraceable items.
+  @visibleForTesting
+  static List<String> fitNotes(List<String> lines, int budget) {
     final fitted = _shorten(lines, budget);
-    var dropped = 0;
-    while (fitted.length > 1 && _tokens(fitted) > budget) {
-      var index = fitted.lastIndexWhere((l) => l.startsWith('QUESTION:'));
-      if (index < 0) {
-        // Part summaries are kept while any other line can go.
-        final details = [
+    bool fits() => fitted.length <= 1 || _tokens(fitted) <= budget;
+    for (final kind in <bool Function(String)>[
+      (l) => l.startsWith('QUESTION:'),
+      (l) => !l.startsWith('PART SUMMARY:'),
+      (l) => true,
+    ]) {
+      while (!fits()) {
+        final candidates = [
           for (var i = 0; i < fitted.length; i++)
-            if (!fitted[i].startsWith('PART SUMMARY:')) i,
+            if (kind(fitted[i])) i,
         ];
-        final candidates = details.isEmpty
-            ? List.generate(fitted.length, (i) => i)
-            : details;
-        index = candidates.reduce(
-          (a, b) => fitted[b].length > fitted[a].length ? b : a,
-        );
+        if (candidates.isEmpty) break;
+        if (candidates.length == 1) {
+          fitted.removeAt(candidates.single);
+          continue;
+        }
+        // One thinning pass: every second candidate, from the end so the
+        // indices stay valid, stopping as soon as the notes fit.
+        for (
+          var k = candidates.length - 1 - (candidates.length.isEven ? 0 : 1);
+          k >= 1 && !fits();
+          k -= 2
+        ) {
+          fitted.removeAt(candidates[k]);
+        }
       }
-      fitted.removeAt(index);
-      dropped++;
+      if (fits()) break;
     }
-    return (fitted, dropped);
+    return fitted;
   }
 }
