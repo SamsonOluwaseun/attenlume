@@ -114,6 +114,7 @@ void main() {
       });
     },
     skip: audioPath.isEmpty || outputPath.isEmpty || !Platform.isWindows,
-    timeout: const Timeout(Duration(minutes: 8)),
+    // Long recordings (P2-15) take longer than the pilot clips.
+    timeout: const Timeout(Duration(minutes: 60)),
   );
 }
