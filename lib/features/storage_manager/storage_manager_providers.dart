@@ -3,7 +3,10 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../data/ai/summary_store.dart';
+import '../../data/filesystem/app_data_directory.dart';
 import '../../data/repositories/repository_providers.dart';
+import '../../data/transcription/transcript_store.dart';
 import '../../domain/models/storage_breakdown.dart';
 import '../../domain/services/storage_manager_service.dart';
 import '../capture/recording_providers.dart';
@@ -15,6 +18,17 @@ import '../playback_review/review_screen.dart'
 final storageTempRootProvider = Provider<Future<Directory> Function()>(
   (ref) => getTemporaryDirectory,
 );
+
+/// Removes a deleted session's transcripts and summary [P1-61]. Tests
+/// override it.
+final activityTextCleanupProvider =
+    Provider<Future<void> Function(String activityId)>(
+      (ref) => (activityId) async {
+        final root = await appDataDirectory();
+        await TranscriptStore(root).deleteActivity(activityId);
+        await SummaryStore(root).delete(activityId);
+      },
+    );
 
 /// [StorageManagerService] (FR-STO-05, FR-STO-06) [P1-20].
 final storageManagerServiceProvider = Provider<StorageManagerService>((ref) {
@@ -29,6 +43,7 @@ final storageManagerServiceProvider = Provider<StorageManagerService>((ref) {
     freeSpaceProbe: ref.watch(freeSpaceProbeProvider),
     removeOriginals: ref.watch(permanentTrimServiceProvider).removeOriginals,
     exportRunning: () => ref.read(exportServiceProvider).isRunning,
+    deleteActivityText: ref.watch(activityTextCleanupProvider),
     heldActivityId: () {
       final status = ref.read(recordingServiceProvider).status;
       return status.state.holdsActivity ? status.activityId : null;

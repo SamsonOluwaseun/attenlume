@@ -53,6 +53,8 @@ void main() {
   // The recorder's held activity, as RecordingService reports it.
   String? Function() held = () => null;
 
+  final textDeleted = <String>[];
+  var textFails = false;
   setUp(() {
     t = TestData();
     sandbox = Directory.systemTemp.createTempSync('attenlume_storage_');
@@ -61,6 +63,8 @@ void main() {
     exportRunning = false;
     locked.clear();
     held = () => null;
+    textDeleted.clear();
+    textFails = false;
     final trim = PermanentTrimService(
       activities: t.activities,
       media: t.media,
@@ -86,6 +90,10 @@ void main() {
         f.deleteSync();
       },
       heldActivityId: () => held(),
+      deleteActivityText: (id) async {
+        if (textFails) throw const FileSystemException('Locked');
+        textDeleted.add(id);
+      },
     );
   });
 
@@ -726,6 +734,23 @@ void main() {
       expect(await t.activities.get(act.id), isNull);
       expect(await t.conferences.get(conf.id), isNull);
       expect(await t.media.bookmarksFor(act.id), isEmpty);
+      // P1-61: the session's transcripts and summary went with it.
+      expect(textDeleted, [act.id]);
+    });
+
+    test('P1-61 text that cannot be removed is reported, the session is '
+        'still deleted', () async {
+      final conf = await t.conference();
+      final act = await t.activity(conf.id, title: 'Opening keynote');
+      await segment(act.id, MediaPaths.segment(conf.id, act.id, 1), 6000);
+      await exported(conf.id);
+      textFails = true;
+
+      final res = await service.deleteLocalCopies(conferenceId: conf.id);
+
+      expect(res.activitiesDeleted, 1);
+      expect(res.failedFiles, 1);
+      expect(await t.activities.get(act.id), isNull);
     });
 
     test('FR-STO-06 private reflections in public notes need an export with '

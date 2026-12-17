@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/tokens.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/conference.dart';
+import '../storage_manager/storage_manager_providers.dart';
 
 /// Confirmation dialog showing what will be removed when deleting a conference
 /// (FR-CONF-08, PRODUCT_SPEC 4.3).
@@ -105,7 +106,20 @@ class ConferenceDeleteDialog extends ConsumerWidget {
               onPressed: snapshot.connectionState == ConnectionState.waiting
                   ? null
                   : () async {
+                      final sessions = await ref
+                          .read(activityRepositoryProvider)
+                          .listForConference(conference.id);
                       await repo.delete(conference.id);
+                      // The sessions' transcripts and summaries go with them
+                      // [P1-61]; a failure here never undoes the deletion.
+                      final cleanup = ref.read(activityTextCleanupProvider);
+                      for (final session in sessions) {
+                        try {
+                          await cleanup(session.id);
+                        } on Object {
+                          // Text left behind cannot be reached from the app.
+                        }
+                      }
                       if (context.mounted) {
                         Navigator.of(context).pop(true);
                       }

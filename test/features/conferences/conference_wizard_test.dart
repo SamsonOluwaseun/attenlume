@@ -8,6 +8,7 @@ import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/features/conferences/conference_delete_dialog.dart';
 import 'package:attenlume/features/conferences/conference_home_screen.dart';
 import 'package:attenlume/features/conferences/conference_wizard_screen.dart';
+import 'package:attenlume/features/storage_manager/storage_manager_providers.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -308,10 +309,21 @@ void main() {
         name: 'Conference To Delete',
         timezone: 'Europe/London',
       );
+      final acts = ActivityRepository(db);
+      final session = await acts.create(
+        conferenceId: initial.id,
+        typeId: (await acts.types()).first.id,
+      );
+      final textDeleted = <String>[];
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [appDatabaseProvider.overrideWithValue(db)],
+          overrides: [
+            appDatabaseProvider.overrideWithValue(db),
+            activityTextCleanupProvider.overrideWithValue(
+              (id) async => textDeleted.add(id),
+            ),
+          ],
           child: MaterialApp(
             theme: AppTheme.light(),
             home: Builder(
@@ -342,6 +354,8 @@ void main() {
 
       final conf = await repo.get(initial.id);
       expect(conf, isNull);
+      // P1-61: its sessions' transcripts and summaries are removed too.
+      expect(textDeleted, [session.id]);
     },
   );
 

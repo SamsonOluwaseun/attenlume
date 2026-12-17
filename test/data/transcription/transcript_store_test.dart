@@ -197,4 +197,36 @@ void main() {
       );
     },
   );
+
+  test('P1-61 deleting a session removes all its transcript files and '
+      'nothing else', () async {
+    await store.saveOriginal(sampleDocument());
+    final other = File('${root.path}/transcripts-v1/activity-2/segment-1.json')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync('{}');
+    File('${root.path}/transcripts-v1/activity-1/segment-1.json.superseded-1')
+        .writeAsStringSync('old');
+
+    await store.deleteActivity('activity-1');
+
+    expect(
+      Directory('${root.path}/transcripts-v1/activity-1').existsSync(),
+      isFalse,
+    );
+    expect(other.existsSync(), isTrue);
+    expect((await load()).state, TranscriptLoadState.missing);
+    // Nothing saved is not an error.
+    await store.deleteActivity('activity-3');
+  });
+
+  test('P1-61 a file in place of the session folder is refused', () async {
+    File('${root.path}/transcripts-v1/activity-1')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync('not a folder');
+    await expectLater(
+      store.deleteActivity('activity-1'),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(File('${root.path}/transcripts-v1/activity-1').existsSync(), isTrue);
+  });
 }

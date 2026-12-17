@@ -325,6 +325,30 @@ class TranscriptStore {
     return path;
   }
 
+  /// Removes every saved transcript of [activityId] (its originals,
+  /// corrections and superseded copies) when the session itself is deleted
+  /// [P1-61]. Waits for writes in progress on its files. A missing folder is
+  /// not an error; a link or file in its place is refused, never followed.
+  Future<void> deleteActivity(String activityId) async {
+    validateTranscriptId(activityId);
+    final folder = Directory.fromUri(_directory.uri.resolve('$activityId/'));
+    await _checkPath(_file(activityId, 'scan'));
+    final type = await FileSystemEntity.type(folder.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.directory) {
+      throw const FileSystemException(
+        'Transcript directories must not be links or files',
+      );
+    }
+    for (final entry in await folder.list(followLinks: false).toList()) {
+      final name = entry.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
+      if (entry is File && name.endsWith('.json')) {
+        await _serialized(entry, () async {});
+      }
+    }
+    await folder.delete(recursive: true);
+  }
+
   String _originalKey(TranscriptDocument document) => jsonEncode({
     'spans': document.machineSpans.map((span) => span.toJson()).toList(),
     'offset': document.segmentOffset.inMilliseconds,
