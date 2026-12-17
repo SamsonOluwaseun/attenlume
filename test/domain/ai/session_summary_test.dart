@@ -669,6 +669,74 @@ Some chatter the model added.
       },
     );
 
+    test(
+      'P3-13 [FR-AI-02] a 40 minute session reaches the combine step in full',
+      () async {
+        // About 40 minutes of speech: a line every 6 seconds.
+        final long = SessionMaterial.build(
+          title: 'Forty minute talk',
+          transcripts: [
+            _doc([
+              for (var i = 0; i < 400; i++)
+                (i * 6, 'Speaker explains topic $i in some detail here'),
+            ]),
+          ],
+        );
+        final firstTime = RegExp(r'\[(\d\d:\d\d)\]');
+        var part = 0;
+        final engine = FakeTextGenerationEngine(
+          contextTokens: 2048,
+          respond: (r) {
+            if (r.system == combineSystemPromptFor(null)) {
+              // A combined answer cites the first and last moments it saw.
+              final times = firstTime
+                  .allMatches(r.prompt)
+                  .map((m) => m.group(1)!)
+                  .toList();
+              return 'SUMMARY: Combined.\n'
+                  'POINT [${times.first}]: Opening.\n'
+                  'POINT [${times.last}]: Closing.';
+            }
+            // Each part gives full notes, as a real model does.
+            part++;
+            final at = firstTime.firstMatch(r.prompt)!.group(1)!;
+            return [
+              'SUMMARY: Part $part covers a long stretch of the talk with '
+                  'several connected ideas.',
+              for (var k = 0; k < 7; k++)
+                'POINT [$at]: Part $part point $k explains a separate idea '
+                    'from this stretch of the talk in a full sentence.',
+            ].join('\n');
+          },
+        );
+        final summary = await SessionSummariser(engine: engine)
+            .summarise(long, activityId: 'a1');
+
+        final combines = engine.requests
+            .where((r) => r.system == combineSystemPromptFor(null))
+            .toList();
+        // The last part's notes must reach a combine request, not be cut.
+        expect(
+          combines.any((r) => r.prompt.contains('Part $part point')),
+          isTrue,
+          reason: 'notes from the end of the session were dropped',
+        );
+        // The final summary still spans the whole talk.
+        expect(
+          summary.points.last.at,
+          greaterThan(const Duration(minutes: 30)),
+        );
+        for (final r in engine.requests) {
+          expect(
+            estimateTokens(r.system) +
+                estimateTokens(r.prompt) +
+                r.maxOutputTokens,
+            lessThanOrEqualTo(2048),
+          );
+        }
+      },
+    );
+
     test('P3-02 no transcript means no request', () async {
       final engine = FakeTextGenerationEngine(respond: (_) => '');
       await expectLater(

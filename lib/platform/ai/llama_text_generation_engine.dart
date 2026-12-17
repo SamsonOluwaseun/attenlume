@@ -66,6 +66,21 @@ class LlamaTextGenerationEngine implements TextGenerationEngine {
   /// summaries.
   static const int kDefaultMaxDeviceContextTokens = 2048;
 
+  /// The context to allow for a device with [totalMemoryBytes] (P3-13).
+  /// A larger context means a long session is summarised in fewer parts,
+  /// so fewer answers are written and the summary finishes sooner. Unknown
+  /// or 4 GB devices keep the safe 2,048. Values above 2,048 are not yet
+  /// measured on a phone (memory, heat): see docs/reports/P3-13.md.
+  static int contextTokensForMemory(int? totalMemoryBytes) {
+    const gib = 1024 * 1024 * 1024;
+    if (totalMemoryBytes == null || totalMemoryBytes < 4864 * 1024 * 1024) {
+      return kDefaultMaxDeviceContextTokens;
+    }
+    // A 12 GB phone reports about 11 GiB; PCs usually have more.
+    if (totalMemoryBytes >= 10 * gib) return 8192;
+    return 4096;
+  }
+
   LlamaTextGenerationEngine({
     required this.modelPath,
     String? modelId,

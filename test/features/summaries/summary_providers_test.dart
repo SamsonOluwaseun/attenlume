@@ -128,6 +128,40 @@ void main() {
       await engine.dispose();
     });
 
+    test('P3-13 [FR-AI-02] context is sized by device memory; unknown or '
+        'a failed read keeps 2,048', () async {
+      const gib = 1024 * 1024 * 1024;
+      expect(LlamaTextGenerationEngine.contextTokensForMemory(null), 2048);
+      expect(LlamaTextGenerationEngine.contextTokensForMemory(4 * gib), 2048);
+      expect(
+        LlamaTextGenerationEngine.contextTokensForMemory(5 * gib + gib ~/ 2),
+        4096,
+      );
+      expect(LlamaTextGenerationEngine.contextTokensForMemory(11 * gib), 8192);
+
+      installFakeModel();
+      Future<int> contextFor(Future<int?> Function() memory) async {
+        final access = OnDeviceSummaryModelAccess(
+          getStore: () async => modelStore,
+          getDescriptor: () async => testDescriptor,
+          isIos: false,
+          inferenceRunner: (req, cb) async => 1,
+          // The model itself was trained for far more.
+          contextLengthResolver: (p) => 131072,
+          totalMemory: memory,
+        );
+        final engine = await access.open();
+        final tokens = engine.contextTokens;
+        await engine.dispose();
+        return tokens;
+      }
+
+      expect(await contextFor(() async => 8 * gib), 4096);
+      expect(await contextFor(() async => 16 * gib), 8192);
+      expect(await contextFor(() async => null), 2048);
+      expect(await contextFor(() => Future.error(StateError('probe'))), 2048);
+    });
+
     test(
       'P3-11 switching models fully verifies the second model too',
       () async {

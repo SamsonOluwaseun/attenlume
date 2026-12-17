@@ -147,7 +147,9 @@ class SessionSummariser {
       );
       for (var round = 0; _tokens(notes) > budget; round++) {
         if (round == _maxCombineRounds) {
-          notes = _fit(notes, budget);
+          final (fitted, dropped) = _fit(notes, budget);
+          notes = fitted;
+          leftOut += dropped;
           break;
         }
         final next = <String>[];
@@ -218,10 +220,13 @@ class SessionSummariser {
   static int _tokens(List<String> lines) =>
       lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
 
+  /// Splits [lines] into consecutive groups that each fit [budget], so every
+  /// part of the session is combined (P3-13). Only over-long single lines
+  /// are shortened; no line is dropped here.
   static List<List<String>> _groups(List<String> lines, int budget) {
     final groups = <List<String>>[];
     var current = <String>[];
-    for (final line in _fit(lines, budget)) {
+    for (final line in _shorten(lines, budget)) {
       if (_tokens([...current, line]) > budget && current.isNotEmpty) {
         groups.add(current);
         current = [];
@@ -232,15 +237,39 @@ class SessionSummariser {
     return groups;
   }
 
-  /// Shortens over-long lines, then drops lines from the end to fit.
-  static List<String> _fit(List<String> lines, int budget) {
+  /// Shortens any single line too long for one request.
+  static List<String> _shorten(List<String> lines, int budget) {
     final maxChars = budget * 2;
-    final fitted = [
+    return [
       for (final l in lines) l.length > maxChars ? l.substring(0, maxChars) : l,
     ];
+  }
+
+  /// Last resort after the combine rounds: drops lines until the notes fit,
+  /// questions first, then the longest point, so no stretch of the session
+  /// (in particular its end) is dropped as a block (P3-13). Returns the
+  /// fitted notes and how many lines were dropped.
+  static (List<String>, int) _fit(List<String> lines, int budget) {
+    final fitted = _shorten(lines, budget);
+    var dropped = 0;
     while (fitted.length > 1 && _tokens(fitted) > budget) {
-      fitted.removeLast();
+      var index = fitted.lastIndexWhere((l) => l.startsWith('QUESTION:'));
+      if (index < 0) {
+        // Part summaries are kept while any other line can go.
+        final details = [
+          for (var i = 0; i < fitted.length; i++)
+            if (!fitted[i].startsWith('PART SUMMARY:')) i,
+        ];
+        final candidates = details.isEmpty
+            ? List.generate(fitted.length, (i) => i)
+            : details;
+        index = candidates.reduce(
+          (a, b) => fitted[b].length > fitted[a].length ? b : a,
+        );
+      }
+      fitted.removeAt(index);
+      dropped++;
     }
-    return fitted;
+    return (fitted, dropped);
   }
 }

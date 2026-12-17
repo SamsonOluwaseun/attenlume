@@ -48,6 +48,7 @@ class OnDeviceSummaryModelAccess implements SummaryModelAccess {
     this.inferenceRunner,
     this.cancelRunner,
     this.contextLengthResolver,
+    this.totalMemory,
   }) : isIos = isIos ?? Platform.isIOS;
 
   final Future<LanguageModelStore> Function() getStore;
@@ -56,6 +57,10 @@ class OnDeviceSummaryModelAccess implements SummaryModelAccess {
   final LlamaInferenceRunner? inferenceRunner;
   final LlamaCancelRunner? cancelRunner;
   final LlamaContextLengthResolver? contextLengthResolver;
+
+  /// The device's total memory, which sizes the context (P3-13); null or a
+  /// failed read keeps the safe default.
+  final Future<int?> Function()? totalMemory;
 
   /// Models fully checksummed since this access was created; each model is
   /// verified before its own first load, also after switching (P3-11).
@@ -98,8 +103,17 @@ class OnDeviceSummaryModelAccess implements SummaryModelAccess {
       throw StateError('Download the AI model in Settings > Optional AI');
     }
 
+    int? memory;
+    try {
+      memory = await totalMemory?.call();
+    } on Object {
+      memory = null;
+    }
     return LlamaTextGenerationEngine(
       modelPath: path,
+      maxContextTokens: LlamaTextGenerationEngine.contextTokensForMemory(
+        memory,
+      ),
       inferenceRunner: inferenceRunner,
       cancelRunner: cancelRunner,
       contextLengthResolver: contextLengthResolver,
@@ -111,6 +125,7 @@ final summaryModelAccessProvider = Provider<SummaryModelAccess>(
   (ref) => OnDeviceSummaryModelAccess(
     getStore: () => ref.read(languageModelStoreProvider.future),
     getDescriptor: () => ref.read(activeLanguageModelDescriptorProvider.future),
+    totalMemory: () => ref.read(deviceMemoryProbeProvider).totalBytes(),
   ),
 );
 
