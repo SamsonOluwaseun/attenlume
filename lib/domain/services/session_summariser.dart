@@ -237,23 +237,29 @@ class SessionSummariser {
     return groups;
   }
 
-  /// Shortens any single line too long for one request.
+  /// Shortens only a line that alone would not fit one request (its
+  /// estimate plus the line break over [budget]); other lines are kept whole.
   static List<String> _shorten(List<String> lines, int budget) {
-    final maxChars = budget * 2;
+    final maxChars = (budget - 1) * 4;
     return [
-      for (final l in lines) l.length > maxChars ? l.substring(0, maxChars) : l,
+      for (final l in lines)
+        estimateTokens(l) + 1 > budget ? l.substring(0, maxChars) : l,
     ];
   }
 
   /// Last resort after the combine rounds: thins the notes until they fit.
-  /// Questions go first, then every other point or follow-up, then every
-  /// other part summary, so the notes keep covering the whole session and
-  /// no stretch of it (start or end) is dropped as a block (P3-13). These
-  /// are not counted in `leftOut`, which means untraceable items.
+  /// Questions go first, then points and follow-ups, then part summaries;
+  /// within each kind the first and last are kept and the rest thinned
+  /// evenly, so the notes keep covering the whole session and no stretch of
+  /// it (start or end) is dropped as a block (P3-13). These are not counted
+  /// in `leftOut`, which means untraceable items.
   @visibleForTesting
   static List<String> fitNotes(List<String> lines, int budget) {
-    final fitted = _shorten(lines, budget);
-    bool fits() => fitted.length <= 1 || _tokens(fitted) <= budget;
+    // Each note keeps its original place, so gaps are measured in the
+    // session's order even after others are removed.
+    final kept = _shorten(lines, budget).indexed.toList();
+    bool fits() =>
+        kept.length <= 1 || _tokens([for (final (_, l) in kept) l]) <= budget;
     for (final kind in <bool Function(String)>[
       (l) => l.startsWith('QUESTION:'),
       (l) => !l.startsWith('PART SUMMARY:'),
@@ -261,26 +267,29 @@ class SessionSummariser {
     ]) {
       while (!fits()) {
         final candidates = [
-          for (var i = 0; i < fitted.length; i++)
-            if (kind(fitted[i])) i,
+          for (final (i, (_, l)) in kept.indexed)
+            if (kind(l)) i,
         ];
         if (candidates.isEmpty) break;
-        if (candidates.length == 1) {
-          fitted.removeAt(candidates.single);
+        if (candidates.length <= 2) {
+          // Both ends cannot stay: keep the later one, so the close of the
+          // session survives.
+          kept.removeAt(candidates.first);
           continue;
         }
-        // One thinning pass: every second candidate, from the end so the
-        // indices stay valid, stopping as soon as the notes fit.
-        for (
-          var k = candidates.length - 1 - (candidates.length.isEven ? 0 : 1);
-          k >= 1 && !fits();
-          k -= 2
-        ) {
-          fitted.removeAt(candidates[k]);
+        // Keep the first and the last; drop the inner note whose loss leaves
+        // the smallest gap, so what remains stays spread across the session.
+        int place(int k) => kept[candidates[k]].$1;
+        var drop = 1;
+        for (var k = 2; k < candidates.length - 1; k++) {
+          if (place(k + 1) - place(k - 1) < place(drop + 1) - place(drop - 1)) {
+            drop = k;
+          }
         }
+        kept.removeAt(candidates[drop]);
       }
       if (fits()) break;
     }
-    return fitted;
+    return [for (final (_, l) in kept) l];
   }
 }

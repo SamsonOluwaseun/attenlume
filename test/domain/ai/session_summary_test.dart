@@ -768,20 +768,49 @@ Some chatter the model added.
       expect(fitted, orderedEquals(notes.where(fitted.contains)));
     });
 
-    test('P3-13 a budget only part summaries can meet thins them evenly', () {
+    test('P3-13 a budget only part summaries can meet keeps the first and '
+        'the last and thins evenly between them', () {
       final notes = [
         for (var part = 0; part < 8; part++)
           'PART SUMMARY: Part $part ${'same length text ' * 10}',
       ];
-      final fitted = SessionSummariser.fitNotes(
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
+      int part(String line) =>
+          int.parse(RegExp(r'Part (\d)').firstMatch(line)!.group(1)!);
+
+      final half = SessionSummariser.fitNotes(notes, tokens(notes) ~/ 2);
+      expect(half.length, 4);
+      expect(part(half.first), 0);
+      expect(part(half.last), 7);
+      final kept = half.map(part).toList();
+      for (var k = 1; k < kept.length; k++) {
+        expect(kept[k] - kept[k - 1], lessThanOrEqualTo(3));
+      }
+
+      // Codex round 2 case: room for two keeps both ends.
+      final two = SessionSummariser.fitNotes(
         notes,
-        notes.fold(0, (n, l) => n + estimateTokens(l) + 1) ~/ 2,
+        tokens(notes.take(2).toList()),
       );
-      expect(fitted, contains(startsWith('PART SUMMARY: Part 0 ')));
-      expect(fitted.length, inInclusiveRange(3, 4));
-      // No two dropped parts in a row at the start.
-      expect(fitted.take(2).any((l) => l.contains('Part 1 ')), isFalse);
-      expect(fitted[1], startsWith('PART SUMMARY: Part 2 '));
+      expect(two.map(part), [0, 7]);
+
+      // Room for one keeps the close of the session.
+      final one = SessionSummariser.fitNotes(
+        notes,
+        tokens(notes.take(1).toList()),
+      );
+      expect(one.map(part), [7]);
+    });
+
+    test('P3-13 a long note that fits is kept whole; only one too long for a '
+        'request is shortened', () {
+      final note = 'PART SUMMARY: ${'x' * 2986}';
+      expect(SessionSummariser.fitNotes([note], 1000).single, note);
+      final huge = 'PART SUMMARY: ${'x' * 5000}';
+      final cut = SessionSummariser.fitNotes([huge], 1000).single;
+      expect(estimateTokens(cut) + 1, lessThanOrEqualTo(1000));
+      expect(huge.startsWith(cut), isTrue);
     });
 
     test('P3-02 no transcript means no request', () async {
