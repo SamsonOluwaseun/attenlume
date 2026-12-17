@@ -248,9 +248,8 @@ class SessionSummariser {
   }
 
   /// Last resort after the combine rounds: thins the notes until they fit.
-  /// Questions go first, then points and follow-ups, then part summaries;
-  /// within each kind the first and last are kept and the rest thinned
-  /// evenly, so the notes keep covering the whole session and no stretch of
+  /// Questions go first, then points and follow-ups, then part summaries,
+  /// each thinned evenly; the first and last notes are kept to the end, so the notes keep covering the whole session and no stretch of
   /// it (start or end) is dropped as a block (P3-13). These are not counted
   /// in `leftOut`, which means untraceable items.
   @visibleForTesting
@@ -260,35 +259,54 @@ class SessionSummariser {
     final kept = _shorten(lines, budget).indexed.toList();
     bool fits() =>
         kept.length <= 1 || _tokens([for (final (_, l) in kept) l]) <= budget;
+    bool question(String l) => l.startsWith('QUESTION:');
+    // The first and last real notes stand for the opening and the close of
+    // the session, whatever their kind (a part may give points only); they
+    // go only when nothing else is left to remove.
+    final ends = {
+      for (final (place, l) in kept)
+        if (!question(l)) place,
+    };
+    final protect = ends.isEmpty ? <int>{} : {ends.first, ends.last};
     for (final kind in <bool Function(String)>[
-      (l) => l.startsWith('QUESTION:'),
+      question,
       (l) => !l.startsWith('PART SUMMARY:'),
       (l) => true,
     ]) {
       while (!fits()) {
         final candidates = [
-          for (final (i, (_, l)) in kept.indexed)
-            if (kind(l)) i,
+          for (final (i, (place, l)) in kept.indexed)
+            if (kind(l) && !protect.contains(place)) i,
         ];
         if (candidates.isEmpty) break;
-        if (candidates.length <= 2) {
-          // Both ends cannot stay: keep the later one, so the close of the
-          // session survives.
-          kept.removeAt(candidates.first);
-          continue;
+        // Drop the note whose loss leaves the smallest gap between its
+        // remaining neighbours (this kind and the kept ends), so what is
+        // left stays spread across the session.
+        final anchors = [
+          for (final (i, (place, l)) in kept.indexed)
+            if (kind(l) || protect.contains(place)) i,
+        ];
+        int gap(int i) {
+          final at = anchors.indexOf(i);
+          final before = at > 0 ? kept[anchors[at - 1]].$1 : -1;
+          final after = at < anchors.length - 1
+              ? kept[anchors[at + 1]].$1
+              : lines.length;
+          return after - before;
         }
-        // Keep the first and the last; drop the inner note whose loss leaves
-        // the smallest gap, so what remains stays spread across the session.
-        int place(int k) => kept[candidates[k]].$1;
-        var drop = 1;
-        for (var k = 2; k < candidates.length - 1; k++) {
-          if (place(k + 1) - place(k - 1) < place(drop + 1) - place(drop - 1)) {
-            drop = k;
-          }
+
+        var drop = candidates.first;
+        for (final i in candidates.skip(1)) {
+          if (gap(i) < gap(drop)) drop = i;
         }
-        kept.removeAt(candidates[drop]);
+        kept.removeAt(drop);
       }
-      if (fits()) break;
+      if (fits()) return [for (final (_, l) in kept) l];
+    }
+    // Only the two ends are left and they do not fit together: keep the
+    // close of the session.
+    while (!fits()) {
+      kept.removeAt(0);
     }
     return [for (final (_, l) in kept) l];
   }

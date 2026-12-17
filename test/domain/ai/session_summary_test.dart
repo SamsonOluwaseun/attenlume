@@ -803,6 +803,28 @@ Some chatter the model added.
       expect(one.map(part), [7]);
     });
 
+    test('P3-13 a closing part with points only keeps a closing note '
+        '(Codex round 3)', () {
+      final notes = [
+        for (var part = 0; part < 4; part++)
+          'PART SUMMARY: Part $part ${'summary words ' * 20}',
+        for (var k = 0; k < 3; k++)
+          '[${formatSummaryTime(Duration(minutes: 38, seconds: k))}] '
+              'POINT: closing idea $k ${'detail ' * 10}',
+        'QUESTION: what next?',
+      ];
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
+      // Room for the four summaries only.
+      final fitted = SessionSummariser.fitNotes(
+        notes,
+        tokens(notes.take(4).toList()),
+      );
+      expect(fitted, contains(contains('closing idea 2')));
+      expect(fitted.first, startsWith('PART SUMMARY: Part 0 '));
+      expect(fitted.where((l) => l.startsWith('QUESTION:')), isEmpty);
+    });
+
     test('P3-13 a long note that fits is kept whole; only one too long for a '
         'request is shortened', () {
       final note = 'PART SUMMARY: ${'x' * 2986}';
