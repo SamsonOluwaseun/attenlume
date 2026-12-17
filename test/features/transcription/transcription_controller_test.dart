@@ -45,6 +45,10 @@ class _Models implements PilotModelManager {
 
 class _Engine implements TranscriptionEngine {
   Completer<List<TranscriptSpan>>? gate;
+
+  /// Audio paths that fail with an engine error (P2-15).
+  final failing = <String>{};
+  final heard = <String>[];
   int cancellations = 0;
   int disposals = 0;
   String text = 'Samlytics Data Services';
@@ -54,7 +58,11 @@ class _Engine implements TranscriptionEngine {
     required String modelDirectory,
     required void Function(double) onProgress,
   }) async {
+    heard.add(audioPath);
     onProgress(0.5);
+    if (failing.contains(audioPath)) {
+      throw StateError('Synthetic decoder failure');
+    }
     return gate?.future ??
         [
           TranscriptSpan(
@@ -315,6 +323,49 @@ void main() {
       expect(saved.document?.textAt(0), 'Reviewed text');
     },
   );
+
+  test('P2-15 FR-TRN-03 a failed part does not stop the others; the '
+      'message names it and a retry redoes only that part', () async {
+    await controller.setEnabled(true);
+    await controller.install();
+    final parts = [
+      for (var i = 0; i < 3; i++)
+        TranscriptionSource(
+          activityId: 'activity',
+          segmentId: 'segment-$i',
+          audioPath: 'part-$i.m4a',
+          offset: Duration(minutes: 10 * i),
+        ),
+    ];
+    engine.failing.add('part-1.m4a');
+
+    await controller.transcribe(parts);
+
+    expect(engine.heard, ['part-0.m4a', 'part-1.m4a', 'part-2.m4a']);
+    expect(controller.documents.map((d) => d.segmentId), [
+      'segment-0',
+      'segment-2',
+    ]);
+    expect(controller.message, contains('2 of 3 parts'));
+    expect(controller.message, contains('Part 2 could not be transcribed'));
+    expect(controller.busy, isFalse);
+
+    engine.failing.clear();
+    engine.heard.clear();
+    await controller.transcribe(parts);
+    expect(engine.heard, ['part-1.m4a'], reason: 'saved parts are reused');
+    expect(controller.documents.length, 3);
+    expect(controller.message, startsWith('Transcript saved.'));
+  });
+
+  test('P2-15 every part failing keeps the general failure message', () async {
+    await controller.setEnabled(true);
+    await controller.install();
+    engine.failing.add(source.audioPath);
+    await controller.transcribe([source]);
+    expect(controller.message, contains('could not finish'));
+    expect(controller.documents, isEmpty);
+  });
 
   test('FR-TRN-08 retry uses saved output without overwriting original or repeating inference', () async {
     await controller.setEnabled(true);

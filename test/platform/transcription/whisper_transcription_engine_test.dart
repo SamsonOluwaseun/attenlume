@@ -53,6 +53,9 @@ class _FakeAudioConverter implements AudioToWavConverter {
 class _FakeWhisperBackend implements WhisperBackend {
   bool wasTranscribeCalled = false;
   WhisperTranscribeConfig? lastConfig;
+
+  /// Samples given to each call, in order.
+  final calls = <int>[];
   bool wasCancelCalled = false;
   bool wasDisposeCalled = false;
   Completer<WhisperResult>? pendingTranscribe;
@@ -66,6 +69,7 @@ class _FakeWhisperBackend implements WhisperBackend {
   }) async {
     wasTranscribeCalled = true;
     lastConfig = config;
+    calls.add(samples.length);
     onProgress?.call(25);
     onProgress?.call(75);
 
@@ -117,6 +121,8 @@ class _FakeWhisperBackend implements WhisperBackend {
 }
 
 void main() {
+  _longRecordingTests();
+
   late Directory tempDir;
   late File sourceAudioFile;
   late File modelFile;
@@ -330,7 +336,10 @@ void main() {
         expect(whisperBackend.wasTranscribeCalled, isTrue);
         // Upstream auto mode currently requests language detection only.
         expect(whisperBackend.lastConfig?.language, 'en');
-        expect(whisperBackend.lastConfig?.threads, 2);
+        expect(
+          whisperBackend.lastConfig?.threads,
+          whisperThreads(Platform.numberOfProcessors),
+        );
         expect(spans.length, 2);
         expect(spans[0].text, 'Hello world');
         expect(spans[0].start, const Duration(seconds: 0));
@@ -387,9 +396,11 @@ void main() {
     );
 
     test(
-      'caps pilot duration and throws AudioDecodingException when audio > 10m',
+      'P2-15 FR-TRN-03 audio over 4 hours is refused before conversion',
       () async {
-        final engine = createEngine(audioDuration: const Duration(minutes: 11));
+        final engine = createEngine(
+          audioDuration: kMaxTranscriptionDuration + const Duration(seconds: 1),
+        );
 
         expect(
           () => engine.transcribe(
@@ -401,7 +412,7 @@ void main() {
             isA<AudioDecodingException>().having(
               (e) => e.message,
               'message',
-              contains('10 minutes'),
+              contains('4 hours'),
             ),
           ),
         );
@@ -610,6 +621,52 @@ void main() {
     },
   );
 
+  test('P2-15 FR-TRN-03 a 25 minute recording reaches Whisper in full, one '
+      'model load, with later windows shifted to their place', () async {
+    var loads = 0;
+    final engine = WhisperTranscriptionEngine(
+      audioConverter: _LongConverter(25 * 60, quiet: [(9 * 60 + 50, 0.5)]),
+      audioInfoProvider: (_) async => const AudioInfo(
+        duration: Duration(minutes: 25),
+        sampleRate: 16000,
+        channels: 1,
+        bitRate: 48000,
+        format: 'm4a',
+      ),
+      whisperLoader: (_) async {
+        loads++;
+        return FlutterWhisper.withBackend(whisperBackend);
+      },
+      threads: 6,
+    );
+    final progress = <double>[];
+    final spans = await engine.transcribe(
+      audioPath: sourceAudioFile.path,
+      modelDirectory: modelFile.path,
+      onProgress: progress.add,
+    );
+
+    expect(loads, 1);
+    expect(whisperBackend.lastConfig!.threads, 6);
+    expect(whisperBackend.calls.length, greaterThan(1));
+    expect(
+      whisperBackend.calls.fold<int>(0, (a, b) => a + b),
+      25 * 60 * 16000,
+      reason: 'every sample is transcribed exactly once',
+    );
+    // The fake hears two phrases per window; the later windows' phrases sit
+    // at their real place in the recording.
+    expect(spans.length, 2 * whisperBackend.calls.length);
+    final secondWindow = whisperBackend.calls.first / 16000;
+    expect(spans[2].start.inMilliseconds / 1000, closeTo(secondWindow, 0.001));
+    expect(spans.last.start, greaterThan(const Duration(minutes: 19)));
+    for (var i = 1; i < progress.length; i++) {
+      expect(progress[i], greaterThanOrEqualTo(progress[i - 1]));
+    }
+    expect(progress.last, 1);
+    await engine.dispose();
+  });
+
   test(
     'FR-TRN-04 oversized converted WAV is refused before backend allocation',
     () async {
@@ -640,6 +697,106 @@ void main() {
   );
 }
 
+/// Writes a mono 16 kHz WAV of [seconds]: steady noise, with near silence
+/// for the stretches in [quiet] (start second, length in seconds).
+class _LongConverter implements AudioToWavConverter {
+  _LongConverter(this.seconds, {this.quiet = const []});
+
+  final double seconds;
+  final List<(double, double)> quiet;
+
+  @override
+  Future<String> convertToWav({
+    required String inputPath,
+    required String outputPath,
+    int sampleRate = 16000,
+    int channels = 1,
+    int bitDepth = 16,
+  }) async {
+    File(outputPath).writeAsBytesSync(wavOf(seconds, quiet: quiet));
+    return outputPath;
+  }
+}
+
+Int16List _pcm(double seconds, {List<(double, double)> quiet = const []}) {
+  final samples = Int16List((seconds * 16000).round());
+  for (var i = 0; i < samples.length; i++) {
+    final t = i / 16000;
+    final silent = quiet.any((q) => t >= q.$1 && t < q.$1 + q.$2);
+    samples[i] = silent ? 0 : (i.isEven ? 3000 : -3000);
+  }
+  return samples;
+}
+
+Uint8List wavOf(double seconds, {List<(double, double)> quiet = const []}) {
+  final pcm = _pcm(seconds, quiet: quiet);
+  final data = pcm.buffer.asUint8List();
+  final bytes = Uint8List(44 + data.length);
+  final view = ByteData.sublistView(bytes);
+  bytes.setRange(0, 4, 'RIFF'.codeUnits);
+  view.setUint32(4, bytes.length - 8, Endian.little);
+  bytes.setRange(8, 12, 'WAVE'.codeUnits);
+  bytes.setRange(12, 16, 'fmt '.codeUnits);
+  view.setUint32(16, 16, Endian.little);
+  view.setUint16(20, 1, Endian.little);
+  view.setUint16(22, 1, Endian.little);
+  view.setUint32(24, 16000, Endian.little);
+  view.setUint32(28, 32000, Endian.little);
+  view.setUint16(32, 2, Endian.little);
+  view.setUint16(34, 16, Endian.little);
+  bytes.setRange(36, 40, 'data'.codeUnits);
+  view.setUint32(40, data.length, Endian.little);
+  bytes.setRange(44, bytes.length, data);
+  return bytes;
+}
+
+void _longRecordingTests() {
+  group('P2-15 FR-TRN-03 long recordings are transcribed in full', () {
+    Int16List Function(int, int) reader(Int16List pcm) =>
+        (start, count) => Int16List.sublistView(pcm, start, start + count);
+
+    test('a segment rolled at 10 minutes and a moment stays one window', () {
+      final total = (10 * 60 + 0.4) * 16000;
+      expect(planWindows(total.round(), (_, _) => fail('no cut needed')), [
+        (0, total.round()),
+      ]);
+      // Up to a minute over still goes in one window.
+      expect(planWindows(11 * 60 * 16000, (_, _) => fail('no cut')).length, 1);
+    });
+
+    test('40 minutes is cut at quiet moments into windows of at most '
+        '11 minutes that cover every sample', () {
+      // Pauses a little before each ten-minute mark.
+      final pcm = _pcm(
+        40 * 60,
+        quiet: [(9 * 60 + 45, 0.5), (19 * 60 + 40, 0.5), (29 * 60 + 50, 0.5)],
+      );
+      final windows = planWindows(pcm.length, reader(pcm));
+
+      expect(windows.length, 4);
+      expect(windows.first.$1, 0);
+      expect(windows.last.$2, pcm.length);
+      for (var i = 1; i < windows.length; i++) {
+        expect(windows[i].$1, windows[i - 1].$2, reason: 'no gap or overlap');
+      }
+      for (final (start, end) in windows) {
+        expect(end - start, lessThanOrEqualTo(11 * 60 * 16000));
+      }
+      // Each cut falls inside its pause.
+      final cuts = [for (final w in windows.skip(1)) w.$1 / 16000];
+      expect(cuts[0], inInclusiveRange(9 * 60 + 45, 9 * 60 + 45.5));
+      expect(cuts[1], inInclusiveRange(19 * 60 + 40, 19 * 60 + 40.5));
+    });
+
+    test('threads follow the processor: half the cores, 2 to 8', () {
+      expect(whisperThreads(1), 2);
+      expect(whisperThreads(8), 4);
+      expect(whisperThreads(12), 6);
+      expect(whisperThreads(32), 8);
+    });
+  });
+}
+
 class _OversizedConverter implements AudioToWavConverter {
   @override
   Future<String> convertToWav({
@@ -650,7 +807,7 @@ class _OversizedConverter implements AudioToWavConverter {
     int bitDepth = 16,
   }) async {
     final handle = File(outputPath).openSync(mode: FileMode.write);
-    handle.truncateSync(kMaxPilotWavBytes + 1);
+    handle.truncateSync(maxWavBytesFor(const Duration(seconds: 1)) + 1);
     handle.closeSync();
     return outputPath;
   }

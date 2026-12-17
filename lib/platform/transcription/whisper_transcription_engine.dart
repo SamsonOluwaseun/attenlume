@@ -11,9 +11,74 @@ import 'audio_to_wav_converter.dart';
 import 'transcription_exceptions.dart';
 import 'whisper_cpu.dart';
 
-const Duration kMaxPilotTranscriptionDuration = Duration(minutes: 10);
-const int kMaxPilotPcmBytes = 10 * 60 * 16000 * 2;
-const int kMaxPilotWavBytes = kMaxPilotPcmBytes + 65536;
+/// Longest audio transcribed in one job: the longest recording the safety
+/// prompts offer (P2-15). Longer audio is refused before conversion.
+const Duration kMaxTranscriptionDuration = Duration(hours: 4);
+
+const int _sampleRate = 16000;
+
+/// Whisper is given at most about ten minutes at a time, so memory stays as
+/// bounded as in the pilot however long the recording is (P2-15).
+const int kWindowSamples = 10 * 60 * _sampleRate;
+
+/// Each cut between windows is placed at the quietest 100 ms in the 30
+/// seconds before the ten-minute mark, so a word is not split.
+const int kQuietSearchSamples = 30 * _sampleRate;
+const int kQuietFrameSamples = _sampleRate ~/ 10;
+
+/// A last stretch shorter than this joins the window before it, so a
+/// recording that rolled at 10 minutes plus a moment is not sent to Whisper
+/// as a separate sliver (where it tends to invent words).
+const int kMinTailSamples = 60 * _sampleRate;
+
+/// The decoded WAV may be at most this much larger than its declared
+/// duration needs (decoder padding), plus the header allowance.
+int maxWavBytesFor(Duration duration) {
+  final pcm = (duration.inMicroseconds * _sampleRate * 2) ~/ 1000000;
+  return pcm + pcm ~/ 20 + _sampleRate * 2 + 65536;
+}
+
+/// Threads for Whisper (P2-15): half the cores, at least 2 and at most 8.
+/// Phones have big and little cores; half keeps to the fast ones. Nothing
+/// else heavy runs, as transcription waits until recording has stopped.
+int whisperThreads(int processors) => (processors ~/ 2).clamp(2, 8);
+
+/// Splits [totalSamples] into windows of about [kWindowSamples] (P2-15).
+/// [read] returns the 16-bit samples from a start index and count; it is
+/// only called for the stretch before each cut.
+@visibleForTesting
+List<(int, int)> planWindows(
+  int totalSamples,
+  Int16List Function(int start, int count) read,
+) {
+  final windows = <(int, int)>[];
+  var start = 0;
+  while (totalSamples - start > kWindowSamples + kMinTailSamples) {
+    final from = start + kWindowSamples - kQuietSearchSamples;
+    final samples = read(from, kQuietSearchSamples);
+    var quietest = 0;
+    var lowest = -1;
+    for (
+      var frame = 0;
+      frame + kQuietFrameSamples <= samples.length;
+      frame += kQuietFrameSamples
+    ) {
+      var energy = 0;
+      for (var i = frame; i < frame + kQuietFrameSamples; i++) {
+        energy += samples[i] * samples[i];
+      }
+      if (lowest < 0 || energy < lowest) {
+        lowest = energy;
+        quietest = frame;
+      }
+    }
+    final cut = from + quietest + kQuietFrameSamples ~/ 2;
+    windows.add((start, cut));
+    start = cut;
+  }
+  windows.add((start, totalSamples));
+  return windows;
+}
 
 /// Silence skipping before Whisper [P2-11, FR-TRN-10]. Tuned to keep speech:
 /// only pauses of a second or more are skipped, and each speech region keeps
@@ -89,7 +154,9 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
     Future<FlutterWhisper> Function(String modelPath)? whisperLoader,
     this.cpu = const PlatformWhisperCpu(),
     this.vadModelPath,
-  }) : _audioConverter = audioConverter ?? const NativeAudioToWavConverter(),
+    int? threads,
+  }) : threads = threads ?? whisperThreads(Platform.numberOfProcessors),
+       _audioConverter = audioConverter ?? const NativeAudioToWavConverter(),
        _audioInfoProvider = audioInfoProvider ?? AudioDecoder.getAudioInfo,
        _whisperLoader =
            whisperLoader ??
@@ -100,6 +167,9 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
 
   final AudioToWavConverter _audioConverter;
   final WhisperCpu cpu;
+
+  /// Processor threads Whisper uses (P2-15).
+  final int threads;
 
   /// The verified Silero model, or null to transcribe every sample as before.
   final Future<String?> Function()? vadModelPath;
@@ -168,9 +238,9 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
       }
       _checkCancelled();
       if (info.duration <= Duration.zero ||
-          info.duration > kMaxPilotTranscriptionDuration) {
+          info.duration > kMaxTranscriptionDuration) {
         throw const AudioDecodingException(
-          'Audio duration must be positive and no longer than 10 minutes for this pilot.',
+          'Audio duration must be positive and no longer than 4 hours.',
         );
       }
       temp = Directory.systemTemp.createTempSync('attenlume_trn_');
@@ -186,7 +256,10 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
         bitDepth: 16,
       );
       _checkCancelled();
-      _validateWav(wav);
+      final (dataOffset, dataBytes) = _validateWav(
+        wav,
+        maxWavBytesFor(info.duration),
+      );
       final loaded = await _whisperLoader(model.path);
       // A late load must release its native session even after dispose was called.
       if (_disposed || _isCancelled) {
@@ -196,27 +269,63 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
       _currentWhisper = loaded;
       final vadPath = await vadModelPath?.call();
       _checkCancelled();
-      final result = await loaded.transcribeFile(
-        wav.path,
-        config: WhisperTranscribeConfig(
-          language: 'en',
-          threads: 2,
-          noContext: true,
-          vad: vadPath == null ? null : speechDetection(vadPath),
-        ),
-        onProgress: (percent) {
-          if (!_isCancelled && !_disposed) {
-            onProgress((percent / 100).clamp(0, 1));
-          }
-        },
+      final config = WhisperTranscribeConfig(
+        language: 'en',
+        threads: threads,
+        noContext: true,
+        vad: vadPath == null ? null : speechDetection(vadPath),
       );
+      final totalSamples = dataBytes ~/ 2;
+      final segments = <WhisperSegment>[];
+      final handle = wav.openSync();
+      try {
+        Int16List read(int start, int count) {
+          handle.setPositionSync(dataOffset + start * 2);
+          final bytes = handle.readSync(count * 2);
+          // A fresh buffer from offset 0; WAV PCM is little-endian, as are
+          // Android, Windows and iOS devices.
+          return bytes.buffer.asInt16List(0, bytes.length ~/ 2);
+        }
+
+        for (final (start, end) in planWindows(totalSamples, read)) {
+          _checkCancelled();
+          final pcm = read(start, end - start);
+          final samples = Float32List(pcm.length);
+          for (var i = 0; i < pcm.length; i++) {
+            samples[i] = pcm[i] / 32768;
+          }
+          final result = await loaded.transcribe(
+            samples,
+            config: config,
+            onProgress: (percent) {
+              if (!_isCancelled && !_disposed) {
+                final done = start + (end - start) * (percent / 100);
+                onProgress((done / totalSamples).clamp(0, 1));
+              }
+            },
+          );
+          _checkCancelled();
+          final shift = Duration(microseconds: start * 1000000 ~/ _sampleRate);
+          for (final segment in alignToSpeech(
+            result.segments,
+            result.vadSegments,
+          )) {
+            segments.add(
+              WhisperSegment(
+                text: segment.text,
+                start: segment.start + shift,
+                end: segment.end + shift,
+              ),
+            );
+          }
+        }
+      } finally {
+        handle.closeSync();
+      }
       _checkCancelled();
       onProgress(1);
       return [
-        for (final segment in alignToSpeech(
-          result.segments,
-          result.vadSegments,
-        ))
+        for (final segment in segments)
           if (segment.text.trim().isNotEmpty)
             TranscriptSpan(
               start: segment.start.isNegative ? Duration.zero : segment.start,
@@ -285,14 +394,16 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
   }
 }
 
-/// Header parsing reads bounded small chunks before the package allocates PCM.
-void _validateWav(File file) {
+/// Header parsing reads bounded small chunks before any PCM is read, and
+/// refuses output larger than the declared duration allows. Returns where
+/// the PCM data starts and its length in bytes.
+(int, int) _validateWav(File file, int maxBytes) {
   if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
           FileSystemEntityType.file ||
       file.lengthSync() < 44 ||
-      file.lengthSync() > kMaxPilotWavBytes) {
+      file.lengthSync() > maxBytes) {
     throw const AudioDecodingException(
-      'Decoded WAV exceeds the bounded pilot size or is invalid.',
+      'Decoded WAV is larger than its duration allows, or invalid.',
     );
   }
   final handle = file.openSync();
@@ -335,12 +446,12 @@ void _validateWav(File file) {
             number(fmt, 12, 2) == 2 &&
             number(fmt, 14, 2) == 16;
       } else if (tag(chunk, 0) == 'data') {
-        if (!format || size == 0 || size.isOdd || size > kMaxPilotPcmBytes) {
+        if (!format || size == 0 || size.isOdd || size > maxBytes) {
           throw const AudioDecodingException(
-            'Decoded WAV must be mono 16kHz PCM16 within 10 minutes.',
+            'Decoded WAV must be mono 16kHz PCM16 within its duration.',
           );
         }
-        return;
+        return (offset + 8, size);
       }
       offset = end + (size.isOdd ? 1 : 0);
     }

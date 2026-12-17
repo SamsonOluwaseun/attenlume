@@ -237,85 +237,117 @@ class TranscriptionController extends ChangeNotifier {
     // Caller mutation cannot change an in-flight explicit request.
     final requested = List<TranscriptionSource>.of(sources);
     var namesFailed = false;
+    // Parts (1-based) that failed; the others carry on (P2-15).
+    final failed = <int>[];
     await _run(() async {
       for (var index = 0; index < requested.length; index++) {
         _checkActive(inference: true);
-        final source = requested[index];
-        final saved = await store.load(
-          activityId: source.activityId,
-          segmentId: source.segmentId,
-        );
-        // Off or capture can arrive while the disk read is pending.
-        _checkActive(inference: true);
-        if (saved.document != null) {
-          _upsert([saved.document!]);
-          continue;
-        }
-        if (saved.state != TranscriptLoadState.missing) {
-          throw StateError('Saved transcript could not be read; it was kept.');
-        }
-        final engine = _engine = createEngine();
         try {
-          final spans = await engine.transcribe(
-            audioPath: source.audioPath,
-            modelDirectory: models.directory,
-            onProgress: (value) =>
-                _progress((index + value) / requested.length),
-          );
+          namesFailed |= await _transcribeOne(requested, index);
+        } on TranscriptionCancelledException {
+          rethrow;
+        } on Object {
+          // Off or capture during the failure still stops the whole job.
           _checkActive(inference: true);
-          if (spans.isEmpty) {
-            message = 'No speech was recognised in this recording.';
-            continue;
-          }
-          final document = TranscriptDocument(
-            activityId: source.activityId,
-            segmentId: source.segmentId,
-            machineSpans: spans,
-            createdAt: DateTime.now().toUtc(),
-            segmentOffset: source.offset,
-            modelId: models.name,
-          );
-          var persisted = await store.saveOriginal(document);
-          // Misheard session names are fixed as corrections, so the machine
-          // text stays as heard and reverting a line restores it (FR-TRN-08).
-          final names = {
-            for (final (i, span) in spans.indexed)
-              if (correctNames(span.text, source.hint) case final fixed
-                  when fixed != span.text)
-                i: fixed,
-          };
-          if (names.isNotEmpty && persisted.corrections.isEmpty) {
-            try {
-              persisted = await store.saveCorrections(
-                activityId: source.activityId,
-                segmentId: source.segmentId,
-                corrections: names,
-              );
-            } on Object {
-              // The heard text is saved; show it. Fixes are not retried
-              // later, as that could undo a user's own revert of one.
-              _upsert([persisted]);
-              namesFailed = true;
-            }
-          }
-          // A completed atomic write remains visible even if Off arrived during it.
-          _upsert([persisted]);
-          _checkActive(inference: true);
-        } finally {
-          try {
-            await engine.dispose();
-          } finally {
-            if (identical(_engine, engine)) _engine = null;
-          }
+          failed.add(index + 1);
         }
       }
-      if (!_cancelled && documents.isNotEmpty) {
+      if (_cancelled) return;
+      if (failed.isNotEmpty) {
+        final which = failed.length == 1
+            ? 'Part ${failed.single}'
+            : 'Parts ${failed.join(', ')}';
+        message = failed.length == requested.length
+            ? 'Transcription could not finish. Your audio and saved text '
+                  'are kept. Check model storage and try again.'
+            : 'Transcript saved for ${requested.length - failed.length} of '
+                  '${requested.length} parts. $which could not be '
+                  'transcribed; the audio is kept. Transcribe again to retry '
+                  '${failed.length == 1 ? 'it' : 'them'}.';
+      } else if (documents.isNotEmpty) {
         message = namesFailed
             ? 'Transcript saved, but session names could not be corrected. '
                   'Review it for recognition errors.'
             : 'Transcript saved. Review it for recognition errors.';
       }
     });
+  }
+
+  /// Transcribes part [index] of [requested] unless it is already saved.
+  /// Returns true when the session-name corrections could not be saved.
+  Future<bool> _transcribeOne(
+    List<TranscriptionSource> requested,
+    int index,
+  ) async {
+    final source = requested[index];
+    var namesFailed = false;
+    final saved = await store.load(
+      activityId: source.activityId,
+      segmentId: source.segmentId,
+    );
+    // Off or capture can arrive while the disk read is pending.
+    _checkActive(inference: true);
+    if (saved.document != null) {
+      _upsert([saved.document!]);
+      return false;
+    }
+    if (saved.state != TranscriptLoadState.missing) {
+      throw StateError('Saved transcript could not be read; it was kept.');
+    }
+    final engine = _engine = createEngine();
+    try {
+      final spans = await engine.transcribe(
+        audioPath: source.audioPath,
+        modelDirectory: models.directory,
+        onProgress: (value) => _progress((index + value) / requested.length),
+      );
+      _checkActive(inference: true);
+      if (spans.isEmpty) {
+        message = 'No speech was recognised in this recording.';
+        return false;
+      }
+      final document = TranscriptDocument(
+        activityId: source.activityId,
+        segmentId: source.segmentId,
+        machineSpans: spans,
+        createdAt: DateTime.now().toUtc(),
+        segmentOffset: source.offset,
+        modelId: models.name,
+      );
+      var persisted = await store.saveOriginal(document);
+      // Misheard session names are fixed as corrections, so the machine
+      // text stays as heard and reverting a line restores it (FR-TRN-08).
+      final names = {
+        for (final (i, span) in spans.indexed)
+          if (correctNames(span.text, source.hint) case final fixed
+              when fixed != span.text)
+            i: fixed,
+      };
+      if (names.isNotEmpty && persisted.corrections.isEmpty) {
+        try {
+          persisted = await store.saveCorrections(
+            activityId: source.activityId,
+            segmentId: source.segmentId,
+            corrections: names,
+          );
+        } on Object {
+          // The heard text is saved; show it. Fixes are not retried
+          // later, as that could undo a user's own revert of one.
+          _upsert([persisted]);
+          namesFailed = true;
+        }
+      }
+      // A completed atomic write remains visible even if Off arrived during it.
+      _upsert([persisted]);
+      _checkActive(inference: true);
+      return namesFailed;
+    } finally {
+      try {
+        await engine.dispose();
+      } finally {
+        if (identical(_engine, engine)) _engine = null;
+      }
+    }
   }
 
   Future<void> _run(Future<void> Function() action) async {

@@ -215,7 +215,7 @@ class _TranscriptionScreenState extends ConsumerState<TranscriptionScreen> {
                 ),
                 const SizedBox(height: 8),
                 const Text(
-                  'Optional and off by default. English pilot: saved audio clips up to 10 minutes. No live microphone access. Saved recordings and transcripts stay on your device unless you share them.',
+                  'Optional and off by default. English: saved recordings up to 4 hours, transcribed ten minutes at a time. No live microphone access. Saved recordings and transcripts stay on your device unless you share them.',
                 ),
                 SwitchListTile(
                   key: const Key('transcription-enabled'),
