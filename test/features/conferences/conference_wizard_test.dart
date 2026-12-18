@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
 import 'package:attenlume/data/local_database/database_provider.dart';
 import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
+import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/features/conferences/conference_delete_dialog.dart';
@@ -14,6 +16,7 @@ import 'package:attenlume/features/storage_manager/storage_manager_providers.dar
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeDeviceTimezoneService extends DeviceTimezoneService {
@@ -28,6 +31,18 @@ class _FakeDeviceTimezoneService extends DeviceTimezoneService {
     'Europe/London',
     'UTC',
   ];
+}
+
+class _FailingDeleteRepository extends ConferenceRepository {
+  _FailingDeleteRepository(super.db);
+
+  bool fail = true;
+
+  @override
+  Future<void> delete(String id) async {
+    if (fail) throw StateError('disk full');
+    return super.delete(id);
+  }
 }
 
 void main() {
@@ -418,6 +433,113 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.text('Delete conference'), findsNothing);
+    expect(result, isTrue);
+  });
+
+  Future<void> openDialog(
+    WidgetTester tester,
+    List<Override> overrides,
+    Future<void> Function(BuildContext) open,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appDatabaseProvider.overrideWithValue(db), ...overrides],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => open(context),
+              child: const Text('Open Delete Dialog'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open Delete Dialog'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('P1-61 FR-CONF-08 a failed delete gives the controls back and '
+      'can be retried (Codex round 4)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final failing = _FailingDeleteRepository(db);
+    bool? result;
+    await openDialog(
+      tester,
+      [
+        conferenceRepositoryProvider.overrideWithValue(failing),
+        activityTextCleanupProvider.overrideWithValue((id) async {}),
+      ],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('conference-delete-error')), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+          .onPressed,
+      isNotNull,
+    );
+    expect(await repo.get(initial.id), isNotNull);
+
+    failing.fail = false;
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete conference'), findsNothing);
+    expect(result, isTrue);
+    expect(await repo.get(initial.id), isNull);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 text that could not be removed is reported, '
+      'the deletion stands (Codex round 4)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    final typeId = (await acts.types()).first.id;
+    await acts.create(conferenceId: initial.id, typeId: typeId);
+    await acts.create(conferenceId: initial.id, typeId: typeId);
+    bool? result;
+    await openDialog(
+      tester,
+      [
+        activityTextCleanupProvider.overrideWithValue(
+          (id) async => throw const FileSystemException('denied'),
+        ),
+      ],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(await repo.get(initial.id), isNull);
+    final note = find.byKey(const Key('conference-delete-incomplete'));
+    expect(note, findsOneWidget);
+    expect(
+      tester.widget<Text>(note).data,
+      contains('2 activities could not be removed'),
+    );
+    expect(find.text('Cancel'), findsNothing);
+
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(note, findsNothing);
     expect(result, isTrue);
   });
 
