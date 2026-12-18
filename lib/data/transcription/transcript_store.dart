@@ -154,7 +154,16 @@ class TranscriptStore {
         continue;
       }
       if (activityId != null && activityId != id) continue;
-      final entries = await directory.list(followLinks: false).toList();
+      // A session deleted in this app run is skipped, and one deleted while
+      // this scan runs is not an error for the others [P1-61].
+      if (_deleted.contains(_folderKey(_file(id, 'scan')))) continue;
+      final List<FileSystemEntity> entries;
+      try {
+        entries = await directory.list(followLinks: false).toList();
+      } on FileSystemException {
+        if (!await directory.exists()) continue;
+        rethrow;
+      }
       entries.sort((a, b) => a.path.compareTo(b.path));
       for (final entry in entries) {
         final name = entry.uri.pathSegments.lastWhere(

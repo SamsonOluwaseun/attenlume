@@ -286,4 +286,31 @@ void main() {
     );
     expect(File('${root.path}/transcripts-v1').existsSync(), isTrue);
   });
+
+  test('P1-61 a scan skips a deleted session and survives one being deleted '
+      'meanwhile (Codex round 9)', () async {
+    TranscriptDocument other(String id) => TranscriptDocument.fromJson({
+      ...sampleDocument().toJson(),
+      'activityId': id,
+    });
+    for (var round = 0; round < 10; round++) {
+      final gone = 'gone-$round';
+      await store.saveOriginal(other(gone));
+      await store.saveOriginal(other('kept'));
+      final scan = store.inspectDocuments();
+      await store.deleteActivity(gone);
+      final found = await scan;
+      expect(found.keys, contains('kept/segment-1'));
+      expect(
+        (await store.inspectDocuments()).keys.where((k) => k.startsWith(gone)),
+        isEmpty,
+      );
+    }
+    // A stale folder of a deleted session (left by another process) is
+    // not listed again.
+    Directory('${root.path}/transcripts-v1/gone-0').createSync();
+    File('${root.path}/transcripts-v1/gone-0/segment-1.json')
+        .writeAsStringSync(jsonEncode(other('gone-0').toJson()));
+    expect(await store.listDocuments(activityId: 'gone-0'), isEmpty);
+  });
 }
