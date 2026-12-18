@@ -85,6 +85,16 @@ class _ConferenceDeleteDialogState
     // Text first, records last (ADR-086) [P1-61]: if anything stops part
     // way (an error, or the app closing), the conference is still listed and
     // can be deleted again, so no text is left that nothing points to.
+    bool recordingIn(Set<String> ids) {
+      final status = recorder.status;
+      return ids.contains(status.activityId) &&
+          status.state != RecordingState.idle &&
+          status.state != RecordingState.saved;
+    }
+
+    const recordingMessage =
+        'A recording in this conference is still running. Stop it, then '
+        'delete the conference.';
     final touched = <String>{};
     var textRemoved = 0;
     String? error;
@@ -101,13 +111,8 @@ class _ConferenceDeleteDialogState
           for (final s in await activities.listForConference(conference.id))
             s.id,
         };
-        final status = recorder.status;
-        if (ids.contains(status.activityId) &&
-            status.state != RecordingState.idle &&
-            status.state != RecordingState.saved) {
-          error =
-              'A recording in this conference is still running. Stop it, '
-              'then delete the conference.';
+        if (recordingIn(ids)) {
+          error = recordingMessage;
           break;
         }
         final fresh = ids.difference(touched).toList();
@@ -121,6 +126,12 @@ class _ConferenceDeleteDialogState
               'Some of their text may already be gone'
               '${textRemoved == 0 ? '' : ', and the text of the other ${_activities(textRemoved)} was removed'}. '
               'Try again, or cancel.';
+          break;
+        }
+        // A recording may have started on one of these sessions while the
+        // text was removed; check again just before the records go.
+        if (recordingIn(ids)) {
+          error = recordingMessage;
           break;
         }
         deleted = await repo.deleteIfSessions(conference.id, ids);

@@ -42,11 +42,22 @@ class _ShortcutGateState extends ConsumerState<ShortcutGate> {
   }
 
   Future<void> _handleCommand(ShortcutCommand command) async {
-    await _recoveryDealtWith();
+    // Only commands that can start a recording wait. Stop, bookmark and
+    // photo act at once, as before, so one pressed while the dialog shows
+    // is never replayed later on a recording the user resumes [P1-61].
+    if (_startsRecording.contains(command.action)) {
+      await _recoveryDealtWith();
+    }
     if (!mounted) return;
     final coordinator = ref.read(shortcutCoordinatorProvider);
     await coordinator.handleCommand(command);
   }
+
+  static const _startsRecording = {
+    ShortcutAction.startRecording,
+    ShortcutAction.toggleRecording,
+    ShortcutAction.newConversation,
+  };
 
   /// Crash recovery checks the last recording on start and may ask the user
   /// about it; a shortcut waits until that is done, so it never starts a

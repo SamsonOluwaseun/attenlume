@@ -67,13 +67,15 @@ class _FakeCleanup extends ActivityTextCleanup {
 }
 
 class _BusyRecorder implements RecordingService {
-  _BusyRecorder(this.activityId);
+  _BusyRecorder(this.activityId, {this.busy = true});
 
   final String activityId;
+  bool busy;
 
   @override
-  RecordingStatus get status =>
-      RecordingStatus(state: RecordingState.recording, activityId: activityId);
+  RecordingStatus get status => busy
+      ? RecordingStatus(state: RecordingState.recording, activityId: activityId)
+      : RecordingStatus.idle;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -794,6 +796,41 @@ void main() {
     );
     expect(cleanup.removed, isEmpty);
     expect(await repo.get(initial.id), isNotNull);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 a recording started while the text is removed '
+      'stops the delete (Codex round 14)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    final session = await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    final recorder = _BusyRecorder(session.id, busy: false);
+    final cleanup = _FakeCleanup(
+      onRemove: (ids) async {
+        recorder.busy = true; // a shortcut starts this session meanwhile
+        return <String>{};
+      },
+    );
+    await openDialog(tester, [
+      activityTextCleanupProvider.overrideWithValue(cleanup),
+      recordingServiceProvider.overrideWithValue(recorder),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('conference-delete-error')))
+          .data,
+      contains('still running'),
+    );
+    expect(await repo.get(initial.id), isNotNull);
+    expect(cleanup.allowed, [session.id]);
   });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {

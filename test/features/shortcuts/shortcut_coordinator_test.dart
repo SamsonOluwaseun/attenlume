@@ -385,6 +385,55 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('P1-61 stop, bookmark and photo act at once during the '
+        'recovery dialog and are not replayed after it (Codex round 14)', (
+      tester,
+    ) async {
+      final spy = _SpyCoordinator();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            shortcutCoordinatorProvider.overrideWithValue(spy),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async =>
+                  const RecoveryReport(unlinkedFiles: ['left-behind.m4a']),
+            ),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('crash-recovery-dialog')), findsOneWidget);
+
+      for (final link in [
+        'attenlume://record/stop?source=tile',
+        'attenlume://bookmark?source=tile',
+        'attenlume://photo?source=tile',
+        'attenlume://record/start?source=tile',
+      ]) {
+        fakeBridge.send(ShortcutCommand.parse(Uri.parse(link))!);
+      }
+      await tester.pumpAndSettle();
+      // The start waits; the others have already run.
+      expect(spy.seen, [
+        ShortcutAction.stopRecording,
+        ShortcutAction.bookmark,
+        ShortcutAction.takePhoto,
+      ]);
+
+      await tester.tap(find.byKey(const Key('crash-recovery-ok')));
+      await tester.pumpAndSettle();
+      expect(spy.seen, [
+        ShortcutAction.stopRecording,
+        ShortcutAction.bookmark,
+        ShortcutAction.takePhoto,
+        ShortcutAction.startRecording,
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('P1-61 recovery that finishes after the screen settles still '
         'shows its dialog first, and the shortcut waits for it', (
       tester,
@@ -514,4 +563,15 @@ void main() {
       expect(find.byType(RecordingScreen, skipOffstage: false), findsOneWidget);
     });
   });
+}
+
+class _SpyCoordinator implements ShortcutCoordinator {
+  final seen = <ShortcutAction>[];
+
+  @override
+  Future<void> handleCommand(ShortcutCommand command) async =>
+      seen.add(command.action);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
