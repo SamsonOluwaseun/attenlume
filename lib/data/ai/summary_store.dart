@@ -5,8 +5,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import '../../domain/ai/session_summary.dart';
 import '../../domain/transcription/transcript.dart' show validateTranscriptId;
+import '../filesystem/move_merging.dart';
 
 /// Saved session summaries (P3-02): `summaries-v1/<activityId>.json` under
 /// the app data folder, beside `transcripts-v1/`. One summary per session;
@@ -110,11 +113,83 @@ class SummaryStore {
         failed[id] = error;
       }
     }
+    await _deleteTemporaries(ids, failed);
+    return failed;
+  }
+
+  /// Moves the summaries of sessions whose conference is being deleted into
+  /// [into] (`<id>.json`), and deletes any copy a save cut short left
+  /// behind (ADR-087) [P1-64]. Same lock and checks as [deleteAll]; later
+  /// saves for these sessions are refused until [restoreAll] or
+  /// [allowSaves]. Returns the sessions that failed, with their errors.
+  Future<Map<String, Object>> stageAll(
+    Iterable<String> activityIds,
+    Directory into,
+  ) async {
+    final failed = <String, Object>{};
+    final ids = [for (final id in activityIds) validateTranscriptId(id)];
+    for (final id in ids) {
+      final file = _file(id);
+      try {
+        await _locked(file, () async {
+          _deleted.add(_key(file));
+          await _checkDirectory();
+          final type = await FileSystemEntity.type(
+            file.path,
+            followLinks: false,
+          );
+          if (type == FileSystemEntityType.notFound) return;
+          if (type != FileSystemEntityType.file) {
+            throw const FileSystemException(
+              'Saved summary must be a regular file',
+            );
+          }
+          await into.create(recursive: true);
+          await file.rename(p.join(into.path, '$id.json'));
+        });
+      } on Object catch (error) {
+        failed[id] = error;
+      }
+    }
+    await _deleteTemporaries(ids, failed);
+    return failed;
+  }
+
+  /// Puts back the summaries [stageAll] moved into [from], never
+  /// overwriting one saved meanwhile, then allows saves again (ADR-087)
+  /// [P1-64]. Returns how many could not be put back; they stay in [from].
+  Future<int> restoreAll(Iterable<String> activityIds, Directory from) async {
+    var left = 0;
+    for (final id in activityIds) {
+      final file = _file(id);
+      left += await _locked(file, () async {
+        try {
+          final staged = p.join(from.path, '$id.json');
+          if (await FileSystemEntity.type(staged, followLinks: false) ==
+              FileSystemEntityType.notFound) {
+            return 0;
+          }
+          await _checkDirectory();
+          return await moveMerging(staged, file.path);
+        } finally {
+          allowSaves([id]);
+        }
+      });
+    }
+    return left;
+  }
+
+  /// Deletes copies a save cut short left behind (`<id>.json.tmp-*`) for
+  /// [ids] not already in [failed], adding any that fail (one folder scan).
+  Future<void> _deleteTemporaries(
+    List<String> ids,
+    Map<String, Object> failed,
+  ) async {
     final pending = {
       for (final id in ids)
         if (!failed.containsKey(id)) '$id.json.tmp-': id,
     };
-    if (pending.isEmpty) return failed;
+    if (pending.isEmpty) return;
     try {
       if (await _directory.exists()) {
         await for (final entry in _directory.list(followLinks: false)) {
@@ -136,7 +211,6 @@ class SummaryStore {
         failed.putIfAbsent(id, () => error);
       }
     }
-    return failed;
   }
 
   /// Saves for these sessions are allowed again: their deletion did not go

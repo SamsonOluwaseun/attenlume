@@ -1,21 +1,25 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:attenlume/app/theme/app_theme.dart';
+import 'package:attenlume/data/filesystem/deleting_area.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
 import 'package:attenlume/data/local_database/database_provider.dart';
 import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
+import 'package:attenlume/data/repositories/media_asset_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/device_timezone.dart';
+import 'package:attenlume/domain/services/export_service.dart';
 import 'package:attenlume/domain/services/recording_service.dart';
 import 'package:attenlume/domain/services/recording_state.dart';
 import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/conferences/conference_delete_dialog.dart';
 import 'package:attenlume/features/conferences/conference_home_screen.dart';
 import 'package:attenlume/features/conferences/conference_wizard_screen.dart';
-import 'package:attenlume/features/storage_manager/storage_manager_providers.dart';
+import 'package:attenlume/features/export/export_providers.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -48,23 +52,46 @@ class _FailingDeleteRepository extends ConferenceRepository {
   }
 }
 
-class _FakeCleanup extends ActivityTextCleanup {
-  _FakeCleanup({this.onRemove})
+class _FakeArea extends DeletingArea {
+  _FakeArea({this.onStage})
     : super(() async => throw StateError('No real folder in tests'));
 
-  final Future<Set<String>> Function(List<String> ids)? onRemove;
+  final Future<void> Function(List<String> ids)? onStage;
+  final staged = <String>[];
+  final restored = <String>[];
   final removed = <String>[];
-  final allowed = <String>[];
+  int leftOnRestore = 0;
+  bool throwOnRestore = false;
 
   @override
-  Future<Set<String>> remove(List<String> activityIds) async {
-    removed.addAll(activityIds);
-    return onRemove == null ? <String>{} : onRemove!(activityIds);
+  Future<void> stage(String conferenceId, List<String> activityIds) async {
+    staged.addAll(activityIds);
+    if (onStage != null) await onStage!(activityIds);
   }
 
   @override
-  Future<void> allowSaves(List<String> activityIds) async =>
-      allowed.addAll(activityIds);
+  Future<int> restore(
+    String conferenceId, [
+    Iterable<String> activityIds = const [],
+  ]) async {
+    restored.addAll(activityIds);
+    if (throwOnRestore) throw const FileSystemException('in use');
+    return leftOnRestore;
+  }
+
+  @override
+  Future<bool> remove(String conferenceId) async {
+    removed.add(conferenceId);
+    return true;
+  }
+}
+
+class _BusyExports implements ExportService {
+  @override
+  bool get isRunning => true;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _UnreadableRepository extends ConferenceRepository {
@@ -364,123 +391,6 @@ void main() {
     expect(conf!.isArchived, isTrue);
   });
 
-  testWidgets(
-    'FR-CONF-08 delete conference shows confirmation dialog with deletion summary',
-    (tester) async {
-      final initial = await repo.create(
-        name: 'Conference To Delete',
-        timezone: 'Europe/London',
-      );
-      final acts = ActivityRepository(db);
-      final session = await acts.create(
-        conferenceId: initial.id,
-        typeId: (await acts.types()).first.id,
-      );
-      final cleanup = _FakeCleanup();
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            appDatabaseProvider.overrideWithValue(db),
-            activityTextCleanupProvider.overrideWithValue(cleanup),
-          ],
-          child: MaterialApp(
-            theme: AppTheme.light(),
-            home: Builder(
-              builder: (context) => ElevatedButton(
-                onPressed: () =>
-                    ConferenceDeleteDialog.show(context, conference: initial),
-                child: const Text('Open Delete Dialog'),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Open Delete Dialog'));
-      await tester.pumpAndSettle();
-
-      // Verify deletion summary contents
-      expect(find.text('Delete Conference To Delete?'), findsOneWidget);
-      expect(find.text('Activities'), findsOneWidget);
-      expect(find.text('Recording segments'), findsOneWidget);
-      expect(find.text('Photos'), findsOneWidget);
-      expect(find.text('Bookmarks'), findsOneWidget);
-
-      // Confirm deletion
-      await tester.tap(find.text('Delete conference'));
-      await tester.pumpAndSettle();
-
-      final conf = await repo.get(initial.id);
-      expect(conf, isNull);
-      // P1-61: its sessions' transcripts and summaries are removed too.
-      expect(cleanup.removed, [session.id]);
-    },
-  );
-
-  testWidgets('P1-61 FR-CONF-08 the delete dialog says text goes too and '
-      'cannot be cancelled while deleting (Codex round 3)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
-    final gate = Completer<void>();
-    bool? result;
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          appDatabaseProvider.overrideWithValue(db),
-          activityTextCleanupProvider.overrideWithValue(
-            _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
-          ),
-        ],
-        child: MaterialApp(
-          theme: AppTheme.light(),
-          home: Builder(
-            builder: (context) => ElevatedButton(
-              onPressed: () async => result = await ConferenceDeleteDialog.show(
-                context,
-                conference: initial,
-              ),
-              child: const Text('Open Delete Dialog'),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.tap(find.text('Open Delete Dialog'));
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const Key('conference-delete-text-note')),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.text('Delete conference'));
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 20));
-    }
-    // Deleting: Cancel is off and Back does not close the dialog.
-    final cancel = tester.widget<TextButton>(
-      find.widgetWithText(TextButton, 'Cancel'),
-    );
-    expect(cancel.onPressed, isNull);
-    await tester.binding.handlePopRoute();
-    await tester.pump();
-    expect(find.text('Delete conference'), findsOneWidget);
-
-    gate.complete();
-    await tester.pumpAndSettle();
-    expect(find.text('Delete conference'), findsNothing);
-    expect(result, isTrue);
-  });
-
   Future<void> openDialog(
     WidgetTester tester,
     List<Override> overrides,
@@ -504,8 +414,27 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('P1-61 FR-CONF-08 a failed delete gives the controls back and '
-      'can be retried (Codex round 4)', (tester) async {
+  final confirm = find.byKey(const Key('conference-delete-confirm'));
+  final everything = find.byKey(
+    const Key('conference-delete-choice-everything'),
+  );
+  final archive = find.byKey(const Key('conference-delete-choice-archive'));
+  String? errorText(WidgetTester tester) => tester
+      .widget<Text>(find.byKey(const Key('conference-delete-error')))
+      .data;
+
+  /// Picks Delete everything and confirms.
+  Future<void> deleteEverything(
+    WidgetTester tester, {
+    bool settle = true,
+  }) async {
+    await tester.tap(everything);
+    await tester.pump();
+    await tester.tap(confirm);
+    if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<(Conference, String)> seed() async {
     final initial = await repo.create(
       name: 'Samlytics Conference 2026',
       timezone: 'Europe/London',
@@ -515,14 +444,152 @@ void main() {
       conferenceId: initial.id,
       typeId: (await acts.types()).first.id,
     );
+    return (initial, session.id);
+  }
+
+  testWidgets('FR-CONF-08 P1-64 the delete dialog shows the summary and asks '
+      'what to do; nothing is chosen for the user', (tester) async {
+    final (initial, session) = await seed();
+    final area = _FakeArea();
+    ConferenceDeleteOutcome? result;
+    await openDialog(tester, [deletingAreaProvider.overrideWithValue(area)], (
+      context,
+    ) async {
+      result = await ConferenceDeleteDialog.show(context, conference: initial);
+    });
+
+    expect(find.text('Delete Samlytics Conference 2026?'), findsOneWidget);
+    expect(find.text('Activities'), findsOneWidget);
+    expect(find.text('Recording segments'), findsOneWidget);
+    expect(find.text('Photos'), findsOneWidget);
+    expect(find.text('Bookmarks'), findsOneWidget);
+    expect(archive, findsOneWidget);
+    expect(everything, findsOneWidget);
+    expect(find.text('Choose an option'), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+    expect(find.byKey(const Key('conference-delete-warning')), findsNothing);
+
+    await tester.tap(everything);
+    await tester.pump();
+    expect(find.text('Delete everything'), findsWidgets);
+    expect(find.byKey(const Key('conference-delete-warning')), findsOneWidget);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+
+    expect(await repo.get(initial.id), isNull);
+    expect(result, ConferenceDeleteOutcome.deleted);
+    // ADR-087: files moved aside first, removed after the records went.
+    expect(area.staged, [session]);
+    expect(area.removed, [initial.id]);
+    expect(area.restored, isEmpty);
+  });
+
+  testWidgets('FR-CONF-08 P1-64 archive on this device keeps everything and '
+      'the conference screen says so', (tester) async {
+    final (initial, _) = await seed();
+    final area = _FakeArea();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          deviceTimezoneServiceProvider.overrideWithValue(
+            const _FakeDeviceTimezoneService(),
+          ),
+          deletingAreaProvider.overrideWithValue(area),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: ConferenceHomeScreen(conferenceId: initial.id),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('conference-menu-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(archive);
+    await tester.pump();
+    expect(find.text('Archive conference'), findsOneWidget);
+    expect(find.byKey(const Key('conference-delete-warning')), findsNothing);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+
+    final conf = await repo.get(initial.id);
+    expect(conf, isNotNull);
+    expect(conf!.isArchived, isTrue);
+    expect(area.staged, isEmpty);
+    expect(find.text('Conference archived'), findsOneWidget);
+    expect(find.byType(ConferenceHomeScreen), findsOneWidget);
+  });
+
+  testWidgets('FR-CONF-08 P1-64 an archived conference can only be deleted '
+      'everything; that choice is made already', (tester) async {
+    final (initial, _) = await seed();
+    await repo.archive(initial.id);
+    final archived = (await repo.get(initial.id))!;
+    await openDialog(tester, [
+      deletingAreaProvider.overrideWithValue(_FakeArea()),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: archived));
+    expect(archive, findsNothing);
+    expect(find.byKey(const Key('conference-delete-warning')), findsOneWidget);
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+  });
+
+  testWidgets('P1-61 P1-64 FR-CONF-08 the dialog cannot be cancelled while '
+      'deleting (Codex round 3)', (tester) async {
+    final (initial, _) = await seed();
+    final gate = Completer<void>();
+    ConferenceDeleteOutcome? result;
+    await openDialog(
+      tester,
+      [
+        deletingAreaProvider.overrideWithValue(
+          _FakeArea(onStage: (_) => gate.future),
+        ),
+      ],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+    expect(
+      find.byKey(const Key('conference-delete-text-note')),
+      findsOneWidget,
+    );
+
+    await deleteEverything(tester, settle: false);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    // Deleting: Cancel is off and Back does not close the dialog.
+    final cancel = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Cancel'),
+    );
+    expect(cancel.onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(confirm, findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(confirm, findsNothing);
+    expect(result, ConferenceDeleteOutcome.deleted);
+  });
+
+  testWidgets('P1-64 FR-CONF-08 a failed database delete puts the files back, '
+      'says nothing was removed, and can be retried (ADR-087)', (tester) async {
+    final (initial, session) = await seed();
     final failing = _FailingDeleteRepository(db);
-    final cleanup = _FakeCleanup();
-    bool? result;
+    final area = _FakeArea();
+    ConferenceDeleteOutcome? result;
     await openDialog(
       tester,
       [
         conferenceRepositoryProvider.overrideWithValue(failing),
-        activityTextCleanupProvider.overrideWithValue(cleanup),
+        deletingAreaProvider.overrideWithValue(area),
       ],
       (context) async {
         result = await ConferenceDeleteDialog.show(
@@ -532,17 +599,9 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    // ADR-086: the text went first, and the message says so.
-    expect(
-      tester
-          .widget<Text>(find.byKey(const Key('conference-delete-error')))
-          .data,
-      contains(
-        'transcripts and AI summaries of 1 activity were already removed',
-      ),
-    );
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('nothing was removed'));
+    expect(errorText(tester), isNot(contains('put back yet')));
     expect(
       tester
           .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
@@ -550,91 +609,86 @@ void main() {
       isNotNull,
     );
     expect(await repo.get(initial.id), isNotNull);
-    // Its sessions may save text again.
-    expect(cleanup.removed, [session.id]);
-    expect(cleanup.allowed, [session.id]);
+    expect(area.staged, [session]);
+    expect(area.restored, [session]);
+    expect(area.removed, isEmpty);
 
     failing.fail = false;
-    await tester.tap(find.text('Delete conference'));
+    await tester.tap(confirm);
     await tester.pumpAndSettle();
-    expect(find.text('Delete conference'), findsNothing);
-    expect(result, isTrue);
+    expect(confirm, findsNothing);
+    expect(result, ConferenceDeleteOutcome.deleted);
     expect(await repo.get(initial.id), isNull);
+    expect(area.removed, [initial.id]);
   });
 
-  testWidgets('P1-61 FR-CONF-08 text is removed before the records; if it '
-      'cannot be, the conference is kept and can be deleted again '
-      '(Codex rounds 4, 9 and 11)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    final typeId = (await acts.types()).first.id;
-    final a = await acts.create(conferenceId: initial.id, typeId: typeId);
-    final b = await acts.create(conferenceId: initial.id, typeId: typeId);
-    var failing = true;
-    final recordsWhenRemoving = <bool>[];
-    final cleanup = _FakeCleanup(
-      onRemove: (ids) async {
-        recordsWhenRemoving.add(await repo.get(initial.id) != null);
-        return failing ? ids.toSet() : <String>{};
-      },
-    );
-    bool? result;
-    await openDialog(
-      tester,
-      [activityTextCleanupProvider.overrideWithValue(cleanup)],
-      (context) async {
-        result = await ConferenceDeleteDialog.show(
-          context,
-          conference: initial,
-        );
-      },
-    );
+  testWidgets('P1-64 FR-CONF-08 files whose places are taken are reported '
+      'as kept aside, not promised for the next start', (tester) async {
+    final (initial, _) = await seed();
+    final area = _FakeArea()..leftOnRestore = 2;
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(
+        _FailingDeleteRepository(db),
+      ),
+      deletingAreaProvider.overrideWithValue(area),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('newer files have the same names'));
+    expect(errorText(tester), isNot(contains('next starts')));
+  });
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    expect(await repo.get(initial.id), isNotNull);
-    final error = find.byKey(const Key('conference-delete-error'));
-    expect(tester.widget<Text>(error).data, contains('2 activities'));
-    expect(cleanup.allowed, unorderedEquals([a.id, b.id]));
-    expect(
-      tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
-          .onPressed,
-      isNotNull,
+  testWidgets('P1-64 FR-CONF-08 files that could not be moved back are '
+      'reported for the next start', (tester) async {
+    final (initial, _) = await seed();
+    final area = _FakeArea()..throwOnRestore = true;
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(
+        _FailingDeleteRepository(db),
+      ),
+      deletingAreaProvider.overrideWithValue(area),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('tries again when it next starts'));
+  });
+
+  testWidgets('P1-64 FR-CONF-08 if the files cannot be moved aside nothing is '
+      'deleted and Delete can be pressed again', (tester) async {
+    final (initial, _) = await seed();
+    var failing = true;
+    final area = _FakeArea(
+      onStage: (_) async {
+        if (failing) throw const FileSystemException('in use');
+      },
     );
+    await openDialog(tester, [
+      deletingAreaProvider.overrideWithValue(area),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('could not be moved'));
+    expect(errorText(tester), contains('nothing was deleted'));
+    expect(await repo.get(initial.id), isNotNull);
+    // The area put back what it moved itself; the dialog removes nothing.
+    expect(area.removed, isEmpty);
 
     failing = false;
-    await tester.tap(find.text('Delete conference'));
+    await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(await repo.get(initial.id), isNull);
-    expect(result, isTrue);
-    // Both times the records were still there while the text was removed.
-    expect(recordsWhenRemoving, [true, true]);
   });
 
   testWidgets('P1-61 FR-CONF-08 a screen opened during the delete stays open '
       'and the dialog still reports the deletion (Codex round 7)', (
     tester,
   ) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
+    final (initial, _) = await seed();
     final gate = Completer<void>();
-    bool? result;
+    ConferenceDeleteOutcome? result;
     await openDialog(
       tester,
       [
-        activityTextCleanupProvider.overrideWithValue(
-          _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
+        deletingAreaProvider.overrideWithValue(
+          _FakeArea(onStage: (_) => gate.future),
         ),
       ],
       (context) async {
@@ -645,11 +699,11 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Delete conference'));
+    await deleteEverything(tester, settle: false);
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    // A shortcut opens the recorder while the text is being removed.
+    // A shortcut opens the recorder while the files are moved.
     tester
         .state<NavigatorState>(find.byType(Navigator))
         .push(
@@ -662,21 +716,16 @@ void main() {
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.text('Recorder'), findsOneWidget);
-    expect(find.text('Delete conference', skipOffstage: false), findsNothing);
-    expect(result, isTrue);
+    expect(
+      find.byKey(const Key('conference-delete-confirm'), skipOffstage: false),
+      findsNothing,
+    );
+    expect(result, ConferenceDeleteOutcome.deleted);
   });
 
   testWidgets('P1-61 FR-CONF-08 deleting from the edit screen leaves a screen '
       'opened meanwhile open (Codex round 8)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
+    final (initial, _) = await seed();
     final gate = Completer<void>();
     await tester.pumpWidget(
       ProviderScope(
@@ -685,8 +734,8 @@ void main() {
           deviceTimezoneServiceProvider.overrideWithValue(
             const _FakeDeviceTimezoneService(),
           ),
-          activityTextCleanupProvider.overrideWithValue(
-            _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
+          deletingAreaProvider.overrideWithValue(
+            _FakeArea(onStage: (_) => gate.future),
           ),
         ],
         child: MaterialApp(
@@ -711,11 +760,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Delete conference'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete conference'));
+    await deleteEverything(tester, settle: false);
     for (var i = 0; i < 10; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    // A shortcut opens the recorder while the text is being removed.
+    // A shortcut opens the recorder while the files are moved.
     tester
         .state<NavigatorState>(find.byType(Navigator))
         .push(
@@ -739,170 +788,210 @@ void main() {
     expect(find.text('Open conference', skipOffstage: false), findsOneWidget);
   });
 
-  testWidgets('P1-61 FR-CONF-08 an activity added during the delete is not '
-      'deleted unseen: the counts refresh and Delete is pressed again '
-      '(Codex rounds 13 and 17)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
+  testWidgets('P1-64 FR-CONF-08 archiving from the edit screen returns to the '
+      'conference', (tester) async {
+    final (initial, _) = await seed();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          deviceTimezoneServiceProvider.overrideWithValue(
+            const _FakeDeviceTimezoneService(),
+          ),
+          deletingAreaProvider.overrideWithValue(_FakeArea()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: ConferenceHomeScreen(conferenceId: initial.id),
+        ),
+      ),
     );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Edit conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(archive);
+    await tester.pump();
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect((await repo.get(initial.id))!.isArchived, isTrue);
+    expect(find.byType(ConferenceWizardScreen), findsNothing);
+    expect(find.byType(ConferenceHomeScreen), findsOneWidget);
+  });
+
+  testWidgets('P1-61 P1-64 FR-CONF-08 an activity added during the delete is '
+      'not deleted unseen: the files go back, the counts refresh and Delete '
+      'is pressed again (Codex rounds 13 and 17)', (tester) async {
+    final (initial, first) = await seed();
     final acts = ActivityRepository(db);
     final typeId = (await acts.types()).first.id;
-    final first = await acts.create(conferenceId: initial.id, typeId: typeId);
     String? added;
-    final cleanup = _FakeCleanup(
-      onRemove: (ids) async {
+    final area = _FakeArea(
+      onStage: (ids) async {
         // A shortcut starts a recording in this conference meanwhile.
         added ??= (await acts.create(
           conferenceId: initial.id,
           typeId: typeId,
         )).id;
-        return <String>{};
       },
     );
-    bool? result;
-    await openDialog(
-      tester,
-      [activityTextCleanupProvider.overrideWithValue(cleanup)],
-      (context) async {
-        result = await ConferenceDeleteDialog.show(
-          context,
-          conference: initial,
-        );
-      },
-    );
+    ConferenceDeleteOutcome? result;
+    await openDialog(tester, [deletingAreaProvider.overrideWithValue(area)], (
+      context,
+    ) async {
+      result = await ConferenceDeleteDialog.show(context, conference: initial);
+    });
     expect(find.text('1'), findsOneWidget); // Activities count
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
+    await deleteEverything(tester);
     expect(await repo.get(initial.id), isNotNull);
-    expect(
-      tester
-          .widget<Text>(find.byKey(const Key('conference-delete-error')))
-          .data,
-      contains('press Delete again'),
-    );
+    expect(errorText(tester), contains('press Delete again'));
     expect(find.text('2'), findsOneWidget); // refreshed count
+    expect(area.restored, [first]);
     expect(result, isNull);
 
-    await tester.tap(find.text('Delete conference'));
+    await tester.tap(confirm);
     await tester.pumpAndSettle();
-    expect(result, isTrue);
-    expect(cleanup.removed, [first.id, first.id, added]);
+    expect(result, ConferenceDeleteOutcome.deleted);
+    expect(area.staged, [first, first, added]);
     expect(await repo.get(initial.id), isNull);
   });
 
   testWidgets('P1-61 FR-CONF-08 an activity added while the dialog is open is '
       'not deleted unseen (Codex round 17)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
+    final (initial, _) = await seed();
     final acts = ActivityRepository(db);
-    final typeId = (await acts.types()).first.id;
-    await acts.create(conferenceId: initial.id, typeId: typeId);
-    final cleanup = _FakeCleanup();
+    final area = _FakeArea();
     await openDialog(tester, [
-      activityTextCleanupProvider.overrideWithValue(cleanup),
+      deletingAreaProvider.overrideWithValue(area),
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
-    await acts.create(conferenceId: initial.id, typeId: typeId);
+    await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    expect(cleanup.removed, isEmpty);
+    await deleteEverything(tester);
+    expect(area.staged, isEmpty);
     expect(await repo.get(initial.id), isNotNull);
     expect(find.text('2'), findsOneWidget);
   });
 
   testWidgets('P1-61 FR-CONF-08 a conference with a recording running is not '
       'deleted (Codex round 13)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    final session = await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
-    final cleanup = _FakeCleanup();
+    final (initial, session) = await seed();
+    final area = _FakeArea();
     await openDialog(tester, [
-      activityTextCleanupProvider.overrideWithValue(cleanup),
-      recordingServiceProvider.overrideWithValue(_BusyRecorder(session.id)),
+      deletingAreaProvider.overrideWithValue(area),
+      recordingServiceProvider.overrideWithValue(_BusyRecorder(session)),
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<Text>(find.byKey(const Key('conference-delete-error')))
-          .data,
-      contains('still running'),
-    );
-    expect(cleanup.removed, isEmpty);
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('still running'));
+    expect(area.staged, isEmpty);
     expect(await repo.get(initial.id), isNotNull);
   });
 
-  testWidgets('P1-61 FR-CONF-08 a recording started while the text is removed '
-      'stops the delete (Codex round 14)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    final session = await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
-    final recorder = _BusyRecorder(session.id, busy: false);
-    final cleanup = _FakeCleanup(
-      onRemove: (ids) async {
+  testWidgets('P1-61 P1-64 FR-CONF-08 a recording started while the files are '
+      'moved stops the delete and puts them back (Codex round 14)', (
+    tester,
+  ) async {
+    final (initial, session) = await seed();
+    final recorder = _BusyRecorder(session, busy: false);
+    final area = _FakeArea(
+      onStage: (ids) async {
         recorder.busy = true; // a shortcut starts this session meanwhile
-        return <String>{};
       },
     );
     await openDialog(tester, [
-      activityTextCleanupProvider.overrideWithValue(cleanup),
+      deletingAreaProvider.overrideWithValue(area),
       recordingServiceProvider.overrideWithValue(recorder),
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
 
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    expect(
-      tester
-          .widget<Text>(find.byKey(const Key('conference-delete-error')))
-          .data,
-      contains('still running'),
-    );
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('still running'));
     expect(await repo.get(initial.id), isNotNull);
-    expect(cleanup.allowed, [session.id]);
+    expect(area.restored, [session]);
   });
 
-  testWidgets('P1-61 FR-CONF-08 if the counts cannot be read, Delete stays '
-      'off and nothing is thrown (Codex round 18)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
+  testWidgets('P1-64 FR-CONF-08 no delete while an export is being written', (
+    tester,
+  ) async {
+    final (initial, _) = await seed();
+    final area = _FakeArea();
+    await openDialog(tester, [
+      deletingAreaProvider.overrideWithValue(area),
+      exportServiceProvider.overrideWithValue(_BusyExports()),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('export is being written'));
+    expect(area.staged, isEmpty);
+    expect(await repo.get(initial.id), isNotNull);
+  });
+
+  testWidgets('P1-64 FR-CONF-08 no delete when another conference uses a file '
+      'in this conference folder', (tester) async {
+    final (initial, _) = await seed();
+    final other = await repo.create(
+      name: 'Samlytics Data Services day',
       timezone: 'Europe/London',
     );
-    final cleanup = _FakeCleanup();
+    final acts = ActivityRepository(db);
+    final elsewhere = await acts.create(
+      conferenceId: other.id,
+      typeId: (await acts.types()).first.id,
+    );
+    await MediaAssetRepository(db).addPhoto(
+      activityId: elsewhere.id,
+      filePath: 'conferences/${initial.id}/activities/x/photos/p.jpg',
+      takenUtc: DateTime.utc(2026, 12, 18),
+      source: PhotoSource.inApp,
+    );
+    final area = _FakeArea();
+    await openDialog(tester, [
+      deletingAreaProvider.overrideWithValue(area),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('also used by another conference'));
+    expect(area.staged, isEmpty);
+    expect(await repo.get(initial.id), isNotNull);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 if the counts cannot be read, the action stays '
+      'off and nothing is thrown (Codex round 18)', (tester) async {
+    final (initial, _) = await seed();
     await openDialog(tester, [
       conferenceRepositoryProvider.overrideWithValue(_UnreadableRepository(db)),
-      activityTextCleanupProvider.overrideWithValue(cleanup),
+      deletingAreaProvider.overrideWithValue(_FakeArea()),
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
     expect(
       find.byKey(const Key('conference-delete-load-error')),
       findsOneWidget,
     );
-    expect(
-      tester
-          .widget<FilledButton>(
-            find.widgetWithText(FilledButton, 'Delete conference'),
-          )
-          .onPressed,
-      isNull,
-    );
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     expect(tester.takeException(), isNull);
     expect(await repo.get(initial.id), isNotNull);
+  });
+
+  testWidgets('P1-64 FR-CONF-08 if the counts cannot be read, archiving '
+      'still works', (tester) async {
+    final (initial, _) = await seed();
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(_UnreadableRepository(db)),
+      deletingAreaProvider.overrideWithValue(_FakeArea()),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    expect(
+      find.byKey(const Key('conference-delete-choice-everything')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const Key('conference-delete-choice-archive')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect((await repo.get(initial.id))!.isArchived, isTrue);
   });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {

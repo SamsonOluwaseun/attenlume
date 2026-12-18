@@ -230,6 +230,10 @@ const quickGuide = QuickGuide(
       text: 'Attenlume checks in after two hours, after ten minutes of silence and when the battery is low. Change these in Settings.',
     ),
     GuideTip(
+      title: 'Finished with a conference?',
+      text: 'Delete asks what to do: archive it on this device and keep everything, or delete everything, recordings and photos included. Export first if you want a copy.',
+    ),
+    GuideTip(
       title: 'Updating',
       text: 'Installing a newer version keeps all your recordings.',
     ),

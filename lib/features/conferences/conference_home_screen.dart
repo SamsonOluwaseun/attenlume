@@ -138,13 +138,20 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
     final conf = _conference;
     if (conf == null) return;
 
-    final deleted = await ConferenceDeleteDialog.show(
+    final outcome = await ConferenceDeleteDialog.show(
       context,
       conference: conf,
     );
-
-    if (deleted && mounted) {
-      leaveDeletedConference(context, toFirst: true);
+    if (!mounted) return;
+    switch (outcome) {
+      case ConferenceDeleteOutcome.deleted:
+        leaveDeletedConference(context, toFirst: true);
+      case ConferenceDeleteOutcome.archived:
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Conference archived')));
+        await _loadConference();
+      case ConferenceDeleteOutcome.cancelled:
+        break;
     }
   }
 
@@ -412,7 +419,7 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                   children: [
                     Icon(Icons.storage_outlined, size: 20),
                     SizedBox(width: TokenSpace.space2),
-                    Text('Storage manager'),
+                    Flexible(child: Text('Storage manager')),
                   ],
                 ),
               ),
@@ -427,10 +434,13 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                       size: 20,
                     ),
                     const SizedBox(width: TokenSpace.space2),
-                    Text(
-                      conf.isArchived
-                          ? 'Unarchive conference'
-                          : 'Archive conference',
+                    // Wraps at large text (NFR-09).
+                    Flexible(
+                      child: Text(
+                        conf.isArchived
+                            ? 'Unarchive conference'
+                            : 'Archive conference',
+                      ),
                     ),
                   ],
                 ),
@@ -441,7 +451,7 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                   children: [
                     Icon(Icons.delete_outline, size: 20),
                     SizedBox(width: TokenSpace.space2),
-                    Text('Delete conference'),
+                    Flexible(child: Text('Delete conference')),
                   ],
                 ),
               ),

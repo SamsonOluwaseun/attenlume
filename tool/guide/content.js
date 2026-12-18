@@ -211,6 +211,7 @@ module.exports = {
   tips: [
     { title: 'Ask before you record', text: 'Some events and speakers do not allow recording. Record only when permitted.' },
     { title: 'Long sessions', text: 'Attenlume checks in after two hours, after ten minutes of silence and when the battery is low. Change these in Settings.' },
+    { title: 'Finished with a conference?', text: 'Delete asks what to do: archive it on this device and keep everything, or delete everything, recordings and photos included. Export first if you want a copy.' },
     { title: 'Updating', text: 'Installing a newer version keeps all your recordings.' },
     { title: 'Before you uninstall', text: 'Uninstalling deletes everything in the app. Export and share your conferences first.' },
   ],

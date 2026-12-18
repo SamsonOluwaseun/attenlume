@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
 import '../../data/filesystem/app_data_directory.dart';
+import '../../data/filesystem/deleting_area.dart';
 import '../../data/filesystem/media_paths.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/services/audio_import_service.dart';
@@ -306,9 +307,25 @@ final recoverySettlementProvider = Provider<RecoverySettlement>(
   (ref) => RecoverySettlement(),
 );
 
+/// Staged conference deletes (ADR-087) [P1-64], under the app data folder:
+/// the parent of the media root, so tests that override the media root
+/// never touch a real folder.
+final deletingAreaProvider = Provider<DeletingArea>((ref) {
+  final mediaRoot = ref.watch(mediaRootProvider);
+  return DeletingArea(() async => (await mediaRoot()).parent);
+});
+
 /// Runs recovery once per app start. The `CrashRecoveryGate` shows the
 /// result. Also cleans up any abandoned partial import files.
 final crashRecoveryReportProvider = FutureProvider<RecoveryReport>((ref) async {
+  // Finish or undo a conference delete cut short before crash recovery
+  // looks at the media folders (ADR-087) [P1-64].
+  try {
+    final conferences = ref.read(conferenceRepositoryProvider);
+    await ref
+        .read(deletingAreaProvider)
+        .settle((id) async => await conferences.get(id) != null);
+  } catch (_) {}
   try {
     await AudioImportService.cleanupAbandonedImports(
       root: await ref.watch(mediaRootProvider)(),
