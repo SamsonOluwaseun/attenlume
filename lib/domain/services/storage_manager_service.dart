@@ -43,15 +43,7 @@ class StorageManagerService {
     this.exportRunning = _never,
     this.deleteFile = _deleteFile,
     this.heldActivityId = _noneHeld,
-    this.deleteActivityText = _noText,
   });
-
-  /// Removes a deleted session's transcripts and summary [P1-61]. They are
-  /// derived text, kept outside the media folder, and covered by the same
-  /// verified export as its recordings.
-  final Future<void> Function(String activityId) deleteActivityText;
-
-  static Future<void> _noText(String activityId) async {}
 
   final ConferenceRepository conferences;
   final ActivityRepository activities;
@@ -457,13 +449,6 @@ class StorageManagerService {
       }
       await activities.delete(a.id);
       activitiesDeleted++;
-      try {
-        await deleteActivityText(a.id);
-      } on Object {
-        // The session is gone either way; leftover text is counted so the
-        // user is told, like a file that could not be deleted.
-        failed++;
-      }
       _removeEmptyFolders(
         Directory(
           p.join(root.path, MediaPaths.activityFolder(conferenceId, a.id)),

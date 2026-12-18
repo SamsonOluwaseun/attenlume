@@ -229,4 +229,20 @@ void main() {
     );
     expect(File('${root.path}/transcripts-v1/activity-1').existsSync(), isTrue);
   });
+
+  test('P1-61 a write in progress finishes before its session is deleted, '
+      'leaving no partial files (Codex round 1)', () async {
+    final writing = store.saveOriginal(sampleDocument());
+    final deleting = store.deleteActivity('activity-1');
+    await Future.wait([writing, deleting]);
+
+    expect(
+      Directory('${root.path}/transcripts-v1/activity-1').existsSync(),
+      isFalse,
+    );
+    expect(
+      root.listSync(recursive: true).where((e) => e.path.contains('.tmp-')),
+      isEmpty,
+    );
+  });
 }

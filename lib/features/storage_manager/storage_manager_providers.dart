@@ -19,14 +19,29 @@ final storageTempRootProvider = Provider<Future<Directory> Function()>(
   (ref) => getTemporaryDirectory,
 );
 
-/// Removes a deleted session's transcripts and summary [P1-61]. Tests
+/// Removes a deleted session's transcripts and summary when its conference
+/// is deleted [P1-61]. Both are tried; the first failure is rethrown after.
+/// Not used by Delete local copies: summaries and later corrections are not
+/// in the verified export it relies on, so that text is kept. Tests
 /// override it.
 final activityTextCleanupProvider =
     Provider<Future<void> Function(String activityId)>(
       (ref) => (activityId) async {
         final root = await appDataDirectory();
-        await TranscriptStore(root).deleteActivity(activityId);
-        await SummaryStore(root).delete(activityId);
+        Object? failure;
+        StackTrace? trace;
+        for (final remove in [
+          () => TranscriptStore(root).deleteActivity(activityId),
+          () => SummaryStore(root).delete(activityId),
+        ]) {
+          try {
+            await remove();
+          } on Object catch (error, stack) {
+            failure ??= error;
+            trace ??= stack;
+          }
+        }
+        if (failure != null) Error.throwWithStackTrace(failure, trace!);
       },
     );
 
@@ -43,7 +58,6 @@ final storageManagerServiceProvider = Provider<StorageManagerService>((ref) {
     freeSpaceProbe: ref.watch(freeSpaceProbeProvider),
     removeOriginals: ref.watch(permanentTrimServiceProvider).removeOriginals,
     exportRunning: () => ref.read(exportServiceProvider).isRunning,
-    deleteActivityText: ref.watch(activityTextCleanupProvider),
     heldActivityId: () {
       final status = ref.read(recordingServiceProvider).status;
       return status.state.holdsActivity ? status.activityId : null;

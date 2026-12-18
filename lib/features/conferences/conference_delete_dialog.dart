@@ -106,13 +106,16 @@ class ConferenceDeleteDialog extends ConsumerWidget {
               onPressed: snapshot.connectionState == ConnectionState.waiting
                   ? null
                   : () async {
-                      final sessions = await ref
-                          .read(activityRepositoryProvider)
-                          .listForConference(conference.id);
+                      // Read before any wait, so the clean-up still runs if
+                      // the dialog is dismissed meanwhile.
+                      final activities = ref.read(activityRepositoryProvider);
+                      final cleanup = ref.read(activityTextCleanupProvider);
+                      final sessions = await activities.listForConference(
+                        conference.id,
+                      );
                       await repo.delete(conference.id);
                       // The sessions' transcripts and summaries go with them
                       // [P1-61]; a failure here never undoes the deletion.
-                      final cleanup = ref.read(activityTextCleanupProvider);
                       for (final session in sessions) {
                         try {
                           await cleanup(session.id);

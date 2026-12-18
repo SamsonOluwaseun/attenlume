@@ -327,26 +327,27 @@ class TranscriptStore {
 
   /// Removes every saved transcript of [activityId] (its originals,
   /// corrections and superseded copies) when the session itself is deleted
-  /// [P1-61]. Waits for writes in progress on its files. A missing folder is
-  /// not an error; a link or file in its place is refused, never followed.
+  /// [P1-61]. Waits for a write in progress for the session. A missing folder
+  /// is not an error; a link or file in its place is refused, never
+  /// followed. A transcription that finishes after this may save again; the
+  /// caller deletes the session first, so that text is never shown.
   Future<void> deleteActivity(String activityId) async {
     validateTranscriptId(activityId);
     final folder = Directory.fromUri(_directory.uri.resolve('$activityId/'));
-    await _checkPath(_file(activityId, 'scan'));
-    final type = await FileSystemEntity.type(folder.path, followLinks: false);
-    if (type == FileSystemEntityType.notFound) return;
-    if (type != FileSystemEntityType.directory) {
-      throw const FileSystemException(
-        'Transcript directories must not be links or files',
-      );
-    }
-    for (final entry in await folder.list(followLinks: false).toList()) {
-      final name = entry.uri.pathSegments.lastWhere((part) => part.isNotEmpty);
-      if (entry is File && name.endsWith('.json')) {
-        await _serialized(entry, () async {});
+    // Every write to a session's files holds the same lock as this, so a
+    // write in progress (or queued first) finishes before the delete, and
+    // none runs during it.
+    await _serialized(_file(activityId, 'scan'), () async {
+      await _checkPath(_file(activityId, 'scan'));
+      final type = await FileSystemEntity.type(folder.path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return;
+      if (type != FileSystemEntityType.directory) {
+        throw const FileSystemException(
+          'Transcript directories must not be links or files',
+        );
       }
-    }
-    await folder.delete(recursive: true);
+      await folder.delete(recursive: true);
+    });
   }
 
   String _originalKey(TranscriptDocument document) => jsonEncode({
@@ -355,10 +356,12 @@ class TranscriptStore {
     'model': document.modelId,
   });
 
+  /// Runs [action] under a lock for the session folder holding [file]: all
+  /// writes of one session, and deleting it, take turns [P1-61].
   Future<T> _serialized<T>(File file, Future<T> Function() action) async {
     final key = Platform.isWindows
-        ? file.absolute.path.toLowerCase()
-        : file.absolute.path;
+        ? file.parent.absolute.path.toLowerCase()
+        : file.parent.absolute.path;
     final previous = _writers[key] ?? Future<void>.value();
     final complete = Completer<void>();
     _writers[key] = complete.future;
