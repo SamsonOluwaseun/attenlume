@@ -583,6 +583,53 @@ void main() {
     expect(result, isTrue);
   });
 
+  testWidgets('P1-61 FR-CONF-08 a screen opened during the delete stays open '
+      'and the dialog still reports the deletion (Codex round 7)', (
+    tester,
+  ) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    final gate = Completer<void>();
+    bool? result;
+    await openDialog(
+      tester,
+      [activityTextCleanupProvider.overrideWithValue((id) => gate.future)],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    // A shortcut opens the recorder while the text is being removed.
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Recorder')),
+          ),
+        );
+    await tester.pumpAndSettle();
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Recorder'), findsOneWidget);
+    expect(find.text('Delete conference', skipOffstage: false), findsNothing);
+    expect(result, isTrue);
+  });
+
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {
     Future<(String, String, String)> seed() async {
       final conf = await repo.create(

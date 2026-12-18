@@ -65,6 +65,7 @@ class _ConferenceDeleteDialogState
     final activities = ref.read(activityRepositoryProvider);
     final cleanup = ref.read(activityTextCleanupProvider);
     final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context)!;
     final List<String> sessionIds;
     try {
       final sessions = await activities.listForConference(conference.id);
@@ -91,13 +92,23 @@ class _ConferenceDeleteDialogState
     }
     if (!mounted) return;
     if (failed == 0) {
-      navigator.pop(true);
+      _close(navigator, route);
       return;
     }
     setState(() {
       _deleting = false;
       _textLeftBehind = failed;
     });
+  }
+
+  /// Closes this dialog with "deleted", even if another screen (a shortcut
+  /// opening the recorder, say) came on top while it worked [P1-61].
+  void _close(NavigatorState navigator, Route<Object?> route) {
+    if (route.isCurrent) {
+      navigator.pop(true);
+    } else if (route.isActive) {
+      navigator.removeRoute(route, true);
+    }
   }
 
   @override
@@ -125,6 +136,7 @@ class _ConferenceDeleteDialogState
             }
           },
           child: AlertDialog(
+            scrollable: true,
             shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.all(
                 Radius.circular(TokenRadius.radiusMd),
@@ -205,7 +217,10 @@ class _ConferenceDeleteDialogState
             actions: _textLeftBehind != null
                 ? [
                     FilledButton(
-                      onPressed: () => Navigator.of(context).pop(true),
+                      onPressed: () => _close(
+                        Navigator.of(context),
+                        ModalRoute.of(context)!,
+                      ),
                       child: const Text('Close'),
                     ),
                   ]
