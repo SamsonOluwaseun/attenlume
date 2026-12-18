@@ -307,8 +307,6 @@ final recoverySettlementProvider = Provider<RecoverySettlement>(
   (ref) => RecoverySettlement(),
 );
 
-/// Runs recovery once per app start. The `CrashRecoveryGate` shows the
-/// result. Also cleans up any abandoned partial import files.
 /// Staged conference deletes (ADR-087) [P1-64], under the app data folder:
 /// the parent of the media root, so tests that override the media root
 /// never touch a real folder.
@@ -317,6 +315,8 @@ final deletingAreaProvider = Provider<DeletingArea>((ref) {
   return DeletingArea(() async => (await mediaRoot()).parent);
 });
 
+/// Runs recovery once per app start. The `CrashRecoveryGate` shows the
+/// result. Also cleans up any abandoned partial import files.
 final crashRecoveryReportProvider = FutureProvider<RecoveryReport>((ref) async {
   // Finish or undo a conference delete cut short before crash recovery
   // looks at the media folders (ADR-087) [P1-64].

@@ -61,6 +61,7 @@ class _FakeArea extends DeletingArea {
   final restored = <String>[];
   final removed = <String>[];
   int leftOnRestore = 0;
+  bool throwOnRestore = false;
 
   @override
   Future<void> stage(String conferenceId, List<String> activityIds) async {
@@ -74,6 +75,7 @@ class _FakeArea extends DeletingArea {
     Iterable<String> activityIds = const [],
   ]) async {
     restored.addAll(activityIds);
+    if (throwOnRestore) throw const FileSystemException('in use');
     return leftOnRestore;
   }
 
@@ -620,8 +622,8 @@ void main() {
     expect(area.removed, [initial.id]);
   });
 
-  testWidgets('P1-64 FR-CONF-08 files that cannot all be put back are '
-      'reported for the next start', (tester) async {
+  testWidgets('P1-64 FR-CONF-08 files whose places are taken are reported '
+      'as kept aside, not promised for the next start', (tester) async {
     final (initial, _) = await seed();
     final area = _FakeArea()..leftOnRestore = 2;
     await openDialog(tester, [
@@ -631,7 +633,22 @@ void main() {
       deletingAreaProvider.overrideWithValue(area),
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
     await deleteEverything(tester);
-    expect(errorText(tester), contains('puts them back when it next starts'));
+    expect(errorText(tester), contains('newer files have the same names'));
+    expect(errorText(tester), isNot(contains('next starts')));
+  });
+
+  testWidgets('P1-64 FR-CONF-08 files that could not be moved back are '
+      'reported for the next start', (tester) async {
+    final (initial, _) = await seed();
+    final area = _FakeArea()..throwOnRestore = true;
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(
+        _FailingDeleteRepository(db),
+      ),
+      deletingAreaProvider.overrideWithValue(area),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    await deleteEverything(tester);
+    expect(errorText(tester), contains('tries again when it next starts'));
   });
 
   testWidgets('P1-64 FR-CONF-08 if the files cannot be moved aside nothing is '
@@ -956,6 +973,25 @@ void main() {
     expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
     expect(tester.takeException(), isNull);
     expect(await repo.get(initial.id), isNotNull);
+  });
+
+  testWidgets('P1-64 FR-CONF-08 if the counts cannot be read, archiving '
+      'still works', (tester) async {
+    final (initial, _) = await seed();
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(_UnreadableRepository(db)),
+      deletingAreaProvider.overrideWithValue(_FakeArea()),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    expect(
+      find.byKey(const Key('conference-delete-choice-everything')),
+      findsNothing,
+    );
+    await tester.tap(find.byKey(const Key('conference-delete-choice-archive')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(confirm).onPressed, isNotNull);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect((await repo.get(initial.id))!.isArchived, isTrue);
   });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {

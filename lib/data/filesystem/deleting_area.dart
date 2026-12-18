@@ -63,18 +63,22 @@ class DeletingArea {
   /// are refused. If anything fails, whatever moved is put back (saves are
   /// allowed again) and the error is rethrown: nothing is lost and the
   /// conference is unchanged. Call [restore] or [remove] when done.
+  ///
+  /// Files an earlier attempt could not put back stay in the staging folder
+  /// as their own set (`media-1`, `transcripts-1`, ...), so they never block
+  /// this one, and go with it when the records are deleted. Throws
+  /// [StateError] while start-up is settling this conference.
   Future<void> stage(String conferenceId, List<String> activityIds) async {
     final root = await _root();
     final staging = await _staging(conferenceId);
-    _busy.add(conferenceId);
+    if (!_busy.add(conferenceId)) {
+      throw StateError('This conference is already being settled or deleted');
+    }
     try {
+      final set = await _nextSet(staging);
       // The media folder first: a file in use (being played, say) is the
       // likeliest failure, and nothing else has moved yet.
-      final media = p.join(
-        root.path,
-        MediaPaths.rootFolderName,
-        p.joinAll(p.posix.split(MediaPaths.conferenceFolder(conferenceId))),
-      );
+      final media = _mediaFolder(root, conferenceId);
       final type = await FileSystemEntity.type(media, followLinks: false);
       if (type == FileSystemEntityType.link ||
           type == FileSystemEntityType.file) {
@@ -84,17 +88,18 @@ class DeletingArea {
       }
       if (type == FileSystemEntityType.directory) {
         await staging.create(recursive: true);
-        await Directory(media).rename(p.join(staging.path, 'media'));
+        await Directory(media).rename(p.join(staging.path, 'media$set'));
       }
       final transcripts = TranscriptStore(root);
       for (final id in activityIds) {
         await transcripts.stageActivity(
           id,
-          Directory(p.join(staging.path, 'transcripts')),
+          Directory(p.join(staging.path, 'transcripts$set')),
         );
       }
-      final failed = await SummaryStore(root)
-          .stageAll(activityIds, Directory(p.join(staging.path, 'summaries')));
+      final failed = await SummaryStore(
+        root,
+      ).stageAll(activityIds, Directory(p.join(staging.path, 'summaries$set')));
       if (failed.isNotEmpty) throw failed.values.first;
     } on Object {
       try {
@@ -105,12 +110,14 @@ class DeletingArea {
       }
       rethrow;
     }
+    // On success the caller's restore() or remove() frees the conference.
   }
 
   /// Puts back what [stage] moved for [conferenceId], merging and never
   /// overwriting, and allows saves for [activityIds] and every staged
-  /// session again. Returns the entries left staged because their place
-  /// was taken.
+  /// session again, even when a step fails. Returns the entries left staged
+  /// because their place was taken; rethrows the first failure after every
+  /// step has been tried.
   Future<int> restore(
     String conferenceId, [
     Iterable<String> activityIds = const [],
@@ -130,40 +137,79 @@ class DeletingArea {
     Set<String> activityIds,
   ) async {
     final conferenceId = p.basename(staging.path);
-    var left = 0;
-    left += await moveMerging(
-      p.join(staging.path, 'media'),
-      p.join(
-        root.path,
-        MediaPaths.rootFolderName,
-        p.joinAll(p.posix.split(MediaPaths.conferenceFolder(conferenceId))),
-      ),
-    );
-    final transcripts = Directory(p.join(staging.path, 'transcripts'));
-    final summaries = Directory(p.join(staging.path, 'summaries'));
-    final staged = {
-      ...activityIds,
-      ...await _names(transcripts, (name) => name),
-      ...await _names(
-        summaries,
-        (name) =>
-            name.endsWith('.json') ? name.substring(0, name.length - 5) : null,
-      ),
-    };
-    final store = TranscriptStore(root);
-    for (final id in staged) {
-      left += await store.restoreActivity(id, transcripts);
+    final transcriptStore = TranscriptStore(root);
+    final summaryStore = SummaryStore(root);
+    final staged = {...activityIds};
+    Object? error;
+    StackTrace? trace;
+    Future<int> attempt(Future<int> Function() step) async {
+      try {
+        return await step();
+      } on Object catch (e, s) {
+        error ??= e;
+        trace ??= s;
+        return 0;
+      }
     }
-    left += await SummaryStore(root).restoreAll(staged, summaries);
+
+    var left = 0;
+    try {
+      // Newest set first: it holds the files this conference had last.
+      final sets = (await _sets(staging)).toList()
+        ..sort((a, b) => b.compareTo(a));
+      for (final n in sets) {
+        final set = n == 0 ? '' : '-$n';
+        left += await attempt(
+          () => moveMerging(
+            p.join(staging.path, 'media$set'),
+            _mediaFolder(root, conferenceId),
+          ),
+        );
+        final transcripts = Directory(p.join(staging.path, 'transcripts$set'));
+        final summaries = Directory(p.join(staging.path, 'summaries$set'));
+        final ids = {
+          ...activityIds,
+          ...await _names(transcripts, (name) => name),
+          ...await _names(
+            summaries,
+            (name) => name.endsWith('.json')
+                ? name.substring(0, name.length - 5)
+                : null,
+          ),
+        };
+        staged.addAll(ids);
+        for (final id in ids) {
+          left += await attempt(
+            () => transcriptStore.restoreActivity(id, transcripts),
+          );
+        }
+        left += await attempt(() => summaryStore.restoreAll(ids, summaries));
+      }
+    } on Object catch (e, s) {
+      error ??= e;
+      trace ??= s;
+    } finally {
+      // Whatever failed, the conference still exists: its sessions take
+      // saves again.
+      for (final id in staged) {
+        transcriptStore.allowSaves(id);
+      }
+      summaryStore.allowSaves(staged);
+    }
+    if (error != null) Error.throwWithStackTrace(error!, trace!);
     if (left == 0) await _deleteIfPresent(staging);
     return left;
   }
 
-  /// Deletes the staged files of [conferenceId] once its records are gone.
+  /// Deletes the staged files of [conferenceId] once its records are gone,
+  /// and any media folder recreated meanwhile (an import or photo that
+  /// finished while the files were aside), which nothing points to now.
   /// Returns false if some remain; the next start removes them.
   Future<bool> remove(String conferenceId) async {
     try {
+      final root = await _root();
       await _deleteIfPresent(await _staging(conferenceId));
+      await _deleteIfPresent(Directory(_mediaFolder(root, conferenceId)));
       return true;
     } on Object {
       return false;
@@ -174,8 +220,9 @@ class DeletingArea {
 
   /// At start-up, finishes or undoes deletes cut short: the staged files of
   /// a conference [exists] still reports are put back; those of a deleted
-  /// conference are removed. A conference whose check fails is left for
-  /// the next start.
+  /// conference are removed, with any media folder left for it. A
+  /// conference whose check fails is left for the next start. A conference
+  /// being deleted now is skipped, and none can start while it is settled.
   Future<SettledDeletes> settle(
     Future<bool> Function(String conferenceId) exists,
   ) async {
@@ -188,7 +235,7 @@ class DeletingArea {
     var restored = 0, removed = 0, left = 0;
     for (final entry in await area.list(followLinks: false).toList()) {
       final id = p.basename(entry.path);
-      if (_busy.contains(id)) continue;
+      if (!_busy.add(id)) continue;
       try {
         validateTranscriptId(id);
         if (entry is! Directory) throw const FormatException('Not a folder');
@@ -198,10 +245,13 @@ class DeletingArea {
           if (kept == 0) restored++;
         } else {
           await entry.delete(recursive: true);
+          await _deleteIfPresent(Directory(_mediaFolder(root, id)));
           removed++;
         }
       } on Object {
         left++;
+      } finally {
+        _busy.remove(id);
       }
     }
     return SettledDeletes(
@@ -209,6 +259,40 @@ class DeletingArea {
       removed: removed,
       leftBehind: left,
     );
+  }
+
+  static String _mediaFolder(Directory root, String conferenceId) => p.join(
+    root.path,
+    MediaPaths.rootFolderName,
+    p.joinAll(p.posix.split(MediaPaths.conferenceFolder(conferenceId))),
+  );
+
+  static final _setName = RegExp(
+    r'^(?:media|transcripts|summaries)(?:-(\d+))?$',
+  );
+
+  /// The staged sets in [staging]: 0 for `media`, `transcripts` and
+  /// `summaries`, n for `media-n` and the rest.
+  static Future<Set<int>> _sets(Directory staging) async {
+    if (await FileSystemEntity.type(staging.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return const {};
+    }
+    final sets = <int>{};
+    for (final entry in await staging.list(followLinks: false).toList()) {
+      final match = _setName.firstMatch(p.basename(entry.path));
+      if (match == null) continue;
+      sets.add(int.parse(match.group(1) ?? '0'));
+    }
+    return sets;
+  }
+
+  /// The suffix for a new set: '' when the staging folder holds none,
+  /// otherwise one past the highest.
+  static Future<String> _nextSet(Directory staging) async {
+    final sets = await _sets(staging);
+    if (sets.isEmpty) return '';
+    return '-${sets.reduce((a, b) => a > b ? a : b) + 1}';
   }
 
   static Future<Set<String>> _names(

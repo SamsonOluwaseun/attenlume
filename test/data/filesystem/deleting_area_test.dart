@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:attenlume/data/ai/summary_store.dart';
@@ -285,6 +286,135 @@ void main() {
     expect(failed.leftBehind, 1);
     expect(failed.restored + failed.removed, 0);
     expect(staged(conf).existsSync(), isTrue);
+  });
+
+  /// Stages [conf], then has a restore leave the clashing photo staged.
+  Future<void> leaveAClash() async {
+    await seed();
+    await area.stage(conf, ['s-1', 's-2']);
+    mediaFile(conf, 'activities/s-1/photos/p.jpg')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('clash');
+    expect(await area.restore(conf, ['s-1', 's-2']), 1);
+  }
+
+  test('P1-64 FR-CONF-08 a restore step that fails does not stop the others, '
+      'saves are allowed again, and the error is rethrown', () async {
+    await seed();
+    await area.stage(conf, ['s-1', 's-2']);
+    // The media folder cannot go back: its parent is now a file.
+    final conferences = Directory(p.join(root.path, 'media', 'conferences'))
+      ..deleteSync(recursive: true);
+    File(conferences.path).writeAsStringSync('in the way');
+
+    await expectLater(
+      area.restore(conf, ['s-1', 's-2']),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    // Transcripts and summaries still came back, and take saves again.
+    expect(await TranscriptStore(root).listDocuments(), hasLength(2));
+    expect((await SummaryStore(root).load('s-2'))!.activityId, 's-2');
+    await SummaryStore(root).save(summaryOf('s-1', 'after'));
+    await TranscriptStore(root).saveOriginal(transcriptOf('s-2'));
+    // The media stays staged for the next start.
+    expect(Directory(p.join(staged(conf).path, 'media')).existsSync(), isTrue);
+  });
+
+  test('P1-64 FR-CONF-08 files an earlier attempt left staged never block a '
+      'later delete, and go with it', () async {
+    await leaveAClash();
+
+    await area.stage(conf, ['s-1', 's-2']);
+    expect(
+      Directory(p.join(staged(conf).path, 'media-1')).existsSync(),
+      isTrue,
+    );
+    expect(await area.remove(conf), isTrue);
+
+    expect(staged(conf).existsSync(), isFalse);
+    expect(
+      Directory(p.join(root.path, 'media', 'conferences', conf)).existsSync(),
+      isFalse,
+    );
+  });
+
+  test('P1-64 FR-CONF-08 a later attempt that is undone puts its own files '
+      'back first and keeps the earlier clash aside', () async {
+    await leaveAClash();
+
+    await area.stage(conf, ['s-1', 's-2']);
+    expect(await area.restore(conf, ['s-1', 's-2']), 1);
+
+    expect(
+      mediaFile(conf, 'activities/s-1/photos/p.jpg').readAsStringSync(),
+      'clash',
+    );
+    await expectAllInPlace();
+    expect(
+      File(
+        p.join(
+          staged(conf).path,
+          'media',
+          'activities',
+          's-1',
+          'photos',
+          'p.jpg',
+        ),
+      ).readAsStringSync(),
+      'photo',
+    );
+  });
+
+  test('P1-64 FR-CONF-08 a media folder recreated while the files were aside '
+      'goes when the records are gone', () async {
+    await seed();
+    await area.stage(conf, ['s-1', 's-2']);
+    // An import finished meanwhile.
+    mediaFile(conf, 'activities/s-1/audio/segment-003.m4a')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('late');
+    expect(await area.remove(conf), isTrue);
+    expect(
+      Directory(p.join(root.path, 'media', 'conferences', conf)).existsSync(),
+      isFalse,
+    );
+
+    // The same at start-up, when the app stopped before remove.
+    mediaFile('conf-2', 'activities/t-1/audio/segment-001.m4a')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('gone');
+    await area.stage('conf-2', ['t-1']);
+    mediaFile('conf-2', 'activities/t-1/photos/late.jpg')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('late');
+    final fresh = DeletingArea(() async => root);
+    expect((await fresh.settle((id) async => false)).removed, 1);
+    expect(
+      Directory(p.join(root.path, 'media', 'conferences', 'conf-2'))
+          .existsSync(),
+      isFalse,
+    );
+  });
+
+  test('P1-64 FR-CONF-08 a delete cannot start while start-up is settling '
+      'the same conference', () async {
+    await leaveAClash();
+    final asked = Completer<void>();
+    final check = Completer<bool>();
+    final settling = area.settle((id) {
+      asked.complete();
+      return check.future;
+    });
+    await asked.future;
+
+    await expectLater(area.stage(conf, ['s-1', 's-2']), throwsStateError);
+
+    check.complete(true);
+    expect((await settling).leftBehind, 1);
+    // Once settled, a delete can start.
+    await area.stage(conf, ['s-1', 's-2']);
+    expect(await area.remove(conf), isTrue);
   });
 
   test(

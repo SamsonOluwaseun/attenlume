@@ -120,6 +120,18 @@ class _ConferenceDeleteDialogState
         .deletionSummary(conference.id);
   }
 
+  static const _archiveTile = RadioListTile<_Choice>(
+    key: Key('conference-delete-choice-archive'),
+    value: _Choice.archive,
+    contentPadding: EdgeInsets.zero,
+    title: Text('Archive it on this device'),
+    subtitle: Text(
+      'Hidden from your conferences. Recordings, photos, transcripts and AI '
+      'summaries stay on this device. Restore or delete it later from '
+      'Archived.',
+    ),
+  );
+
   Future<void> _go() async {
     if (_choice == _Choice.archive) return _archive();
     final deletions = ref.read(conferenceDeletionsProvider)..begin();
@@ -254,10 +266,16 @@ class _ConferenceDeleteDialogState
       if (mounted) setState(_load);
     }
     error ??= 'The conference could not be deleted, so nothing was removed.';
-    if (left != 0) {
+    if (left < 0) {
       error =
           '$error Some of its files could not be put back yet; the app '
-          'puts them back when it next starts.';
+          'tries again when it next starts.';
+    } else if (left > 0) {
+      // Their places hold newer files of the same name, so they stay aside
+      // and go if the conference is deleted later.
+      error =
+          '$error Some of its files could not be put back because newer '
+          'files have the same names; they are kept aside.';
     }
     if (!error.contains('Delete again')) error = '$error Try again, or cancel.';
     if (mounted) {
@@ -332,15 +350,46 @@ class _ConferenceDeleteDialogState
                     child: Center(child: CircularProgressIndicator()),
                   )
                 : summary == null
-                // Without the counts nothing is confirmed, so the action
-                // stays off [P1-61].
-                ? Text(
-                    'What this conference holds could not be read, so it '
-                    'cannot be deleted now. Cancel and try again.',
-                    key: const Key('conference-delete-load-error'),
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.error,
-                    ),
+                // Without the counts nothing is confirmed, so deleting
+                // stays off [P1-61]; archiving needs none [P1-64].
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'What this conference holds could not be read, so it '
+                        'cannot be deleted now. Cancel and try again'
+                        '${conference.isArchived ? '.' : ', or archive it.'}',
+                        key: const Key('conference-delete-load-error'),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                      if (!conference.isArchived) ...[
+                        const SizedBox(height: TokenSpace.space2),
+                        AbsorbPointer(
+                          absorbing: _working,
+                          child: RadioGroup<_Choice>(
+                            groupValue: _choice,
+                            onChanged: (value) => setState(() {
+                              _choice = value;
+                              _error = null;
+                            }),
+                            child: _archiveTile,
+                          ),
+                        ),
+                      ],
+                      if (_error != null) ...[
+                        const SizedBox(height: TokenSpace.space2),
+                        Text(
+                          _error!,
+                          key: const Key('conference-delete-error'),
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
+                    ],
                   )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
@@ -383,19 +432,7 @@ class _ConferenceDeleteDialogState
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              if (!conference.isArchived)
-                                const RadioListTile<_Choice>(
-                                  key: Key('conference-delete-choice-archive'),
-                                  value: _Choice.archive,
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text('Archive it on this device'),
-                                  subtitle: Text(
-                                    'Hidden from your conferences. Recordings, '
-                                    'photos, transcripts and AI summaries stay '
-                                    'on this device. Restore or delete it later '
-                                    'from Archived.',
-                                  ),
-                                ),
+                              if (!conference.isArchived) _archiveTile,
                               RadioListTile<_Choice>(
                                 key: const Key(
                                   'conference-delete-choice-everything',
@@ -457,8 +494,12 @@ class _ConferenceDeleteDialogState
                         foregroundColor: theme.colorScheme.onError,
                       )
                     : null,
+                // Archiving needs no counts; deleting does [P1-64].
                 onPressed:
-                    loading || summary == null || _working || _choice == null
+                    loading ||
+                        _working ||
+                        _choice == null ||
+                        (everything && summary == null)
                     ? null
                     : _go,
                 child: Text(switch (_choice) {
