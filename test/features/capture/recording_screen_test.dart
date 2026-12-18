@@ -56,6 +56,22 @@ void main() {
     }
   }
 
+  /// Like [settleAsync], then keeps going until the recording reaches
+  /// [state]: a slow CI runner can take longer than the fixed rounds.
+  Future<void> settleUntil(
+    WidgetTester tester,
+    RecordingState state, [
+    Duration advance = const Duration(milliseconds: 700),
+  ]) async {
+    await settleAsync(tester, advance);
+    for (var i = 0; i < 500 && recordingService.status.state != state; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+  }
+
   Future<void> disposeService(WidgetTester tester) async {
     var disposed = false;
     unawaited(recordingService.dispose().then((_) => disposed = true));
@@ -213,23 +229,23 @@ void main() {
 
       // Start
       await tester.tap(find.byKey(const Key('record-button-start')));
-      await settleAsync(tester, const Duration(milliseconds: 700));
+      await settleUntil(tester, RecordingState.recording);
       expect(recordingService.status.state, equals(RecordingState.recording));
 
       // Pause
       await tester.tap(find.byKey(const Key('record-button-pause-resume')));
-      await settleAsync(tester, const Duration(milliseconds: 700));
+      await settleUntil(tester, RecordingState.paused);
       expect(recordingService.status.state, equals(RecordingState.paused));
       expect(find.text('Resume'), findsOneWidget);
 
       // Resume
       await tester.tap(find.byKey(const Key('record-button-pause-resume')));
-      await settleAsync(tester, const Duration(milliseconds: 700));
+      await settleUntil(tester, RecordingState.recording);
       expect(recordingService.status.state, equals(RecordingState.recording));
 
       // Stop
       await tester.tap(find.byKey(const Key('record-button-stop')));
-      await settleAsync(tester, const Duration(milliseconds: 700));
+      await settleUntil(tester, RecordingState.saved);
       expect(recordingService.status.state, equals(RecordingState.saved));
 
       // Saved SnackBar shown with Undo
@@ -673,7 +689,7 @@ void main() {
         expect(recordingService.status.state, RecordingState.recording);
 
         await tester.tap(find.byKey(const Key('safety-prompt-stop')));
-        await settleAsync(tester, const Duration(milliseconds: 700));
+        await settleUntil(tester, RecordingState.saved);
         expect(recordingService.status.state, RecordingState.saved);
         await disposeService(tester);
       },

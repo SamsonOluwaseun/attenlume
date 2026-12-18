@@ -68,12 +68,19 @@ endif()
           ..writeAsStringSync('llama');
     final base = File('${runner.path}/ggml-base.dll')
       ..writeAsStringSync(native.readAsStringSync());
-    ProcessResult check() => Process.runSync('powershell', [
-      '-NoProfile',
-      '-Command',
-      guard,
-    ], workingDirectory: fixture.path);
-    expect(check().exitCode, 0);
+    // CI runs tests under pwsh 7, whose PSModulePath makes Windows
+    // PowerShell 5.1 load the wrong Utility module (no Get-FileHash).
+    final env = Map.of(Platform.environment)
+      ..removeWhere((k, _) => k.toUpperCase() == 'PSMODULEPATH');
+    ProcessResult check() => Process.runSync(
+      'powershell',
+      ['-NoProfile', '-Command', guard],
+      workingDirectory: fixture.path,
+      environment: env,
+      includeParentEnvironment: false,
+    );
+    final clean = check();
+    expect(clean.exitCode, 0, reason: '${clean.stdout}\n${clean.stderr}');
     final extra = File('${runner.path}/nested/ggml-base.dll')
       ..parent.createSync()
       ..writeAsStringSync('whisper');
