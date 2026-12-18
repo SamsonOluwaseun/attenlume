@@ -76,6 +76,7 @@ class ConferenceDeletionSummary {
     required this.bookmarks,
     required this.audioBytes,
     required this.photoBytes,
+    this.activityIds = const {},
   });
 
   final int activities;
@@ -84,6 +85,10 @@ class ConferenceDeletionSummary {
   final int bookmarks;
   final int audioBytes;
   final int photoBytes;
+
+  /// The activities these counts describe, read in the same transaction; a
+  /// delete goes ahead only for exactly these [P1-61].
+  final Set<String> activityIds;
 }
 
 /// Totals for conference home and storage overview (FR-ACT-01).

@@ -222,7 +222,18 @@ class ConferenceRepository {
       update(id, const ConferencesCompanion(archivedAt: Value(null)));
 
   /// Counts what [delete] would remove, for the confirmation (FR-CONF-08).
-  Future<ConferenceDeletionSummary> deletionSummary(String id) async {
+  Future<ConferenceDeletionSummary> deletionSummary(String id) =>
+      _db.transaction(() async {
+        final ids = await (_db.select(
+          _db.activities,
+        )..where((a) => a.conferenceId.equals(id))).map((a) => a.id).get();
+        return _deletionCounts(id, ids.toSet());
+      });
+
+  Future<ConferenceDeletionSummary> _deletionCounts(
+    String id,
+    Set<String> activityIds,
+  ) async {
     final row = await _db
         .customSelect(
           'SELECT '
@@ -259,6 +270,7 @@ class ConferenceRepository {
       bookmarks: row.read<int>('bookmarks'),
       audioBytes: row.read<int>('audio_bytes'),
       photoBytes: row.read<int>('photo_bytes'),
+      activityIds: activityIds,
     );
   }
 

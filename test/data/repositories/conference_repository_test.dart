@@ -315,4 +315,19 @@ void main() {
     expect(await t.conferences.deleteIfSessions(c.id, {a.id, b.id}), isTrue);
     expect(await t.conferences.get(c.id), isNull);
   });
+
+  test('P1-61 FR-CONF-08 the deletion summary names the activities its counts '
+      'describe', () async {
+    final c = await t.conferences.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final typeId = (await t.activities.types()).first.id;
+    final a = await t.activities.create(conferenceId: c.id, typeId: typeId);
+    final b = await t.activities.create(conferenceId: c.id, typeId: typeId);
+
+    final summary = await t.conferences.deletionSummary(c.id);
+    expect(summary.activities, 2);
+    expect(summary.activityIds, {a.id, b.id});
+  });
 }

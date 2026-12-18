@@ -82,11 +82,6 @@ class _ConferenceDeleteDialogState
     extends ConsumerState<ConferenceDeleteDialog> {
   late Future<ConferenceDeletionSummary> _summary;
 
-  /// The activities the shown counts describe. Delete goes ahead only if the
-  /// conference still has exactly these, so nothing the user did not see is
-  /// deleted [P1-61].
-  late Future<Set<String>> _confirmedIds;
-
   /// True once Delete is pressed: the conference is being deleted, so the
   /// dialog cannot be cancelled or dismissed until it finishes [P1-61].
   bool _deleting = false;
@@ -103,20 +98,14 @@ class _ConferenceDeleteDialogState
     _load();
   }
 
+  /// The counts shown and the activities they describe, read together.
+  /// Delete goes ahead only if the conference still has exactly these
+  /// activities, so nothing the user did not see is deleted [P1-61].
   void _load() {
     _summary = ref
         .read(conferenceRepositoryProvider)
         .deletionSummary(conference.id);
-    _confirmedIds = _sessionIds();
   }
-
-  Future<Set<String>> _sessionIds() async => {
-    for (final s
-        in await ref
-            .read(activityRepositoryProvider)
-            .listForConference(conference.id))
-      s.id,
-  };
 
   Future<void> _delete() async {
     final deletions = ref.read(conferenceDeletionsProvider)..begin();
@@ -156,7 +145,7 @@ class _ConferenceDeleteDialogState
     var changed = false;
     String? error;
     try {
-      final confirmed = await _confirmedIds;
+      final confirmed = (await _summary).activityIds;
       final ids = {
         for (final s in await activities.listForConference(conference.id)) s.id,
       };
@@ -269,6 +258,17 @@ class _ConferenceDeleteDialogState
                     height: 100,
                     child: Center(child: CircularProgressIndicator()),
                   )
+                : summary == null
+                // Without the counts nothing is confirmed, so Delete stays
+                // off [P1-61].
+                ? Text(
+                    'What this conference holds could not be read, so it '
+                    'cannot be deleted now. Cancel and try again.',
+                    key: const Key('conference-delete-load-error'),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -278,26 +278,18 @@ class _ConferenceDeleteDialogState
                         style: theme.textTheme.bodyMedium,
                       ),
                       const SizedBox(height: TokenSpace.space3),
-                      _itemRow(
-                        context,
-                        'Activities',
-                        '${summary?.activities ?? 0}',
-                      ),
+                      _itemRow(context, 'Activities', '${summary.activities}'),
                       _itemRow(
                         context,
                         'Recording segments',
-                        '${summary?.segments ?? 0} (${audioMb.toStringAsFixed(1)} MB)',
+                        '${summary.segments} (${audioMb.toStringAsFixed(1)} MB)',
                       ),
                       _itemRow(
                         context,
                         'Photos',
-                        '${summary?.photos ?? 0} (${photoMb.toStringAsFixed(1)} MB)',
+                        '${summary.photos} (${photoMb.toStringAsFixed(1)} MB)',
                       ),
-                      _itemRow(
-                        context,
-                        'Bookmarks',
-                        '${summary?.bookmarks ?? 0}',
-                      ),
+                      _itemRow(context, 'Bookmarks', '${summary.bookmarks}'),
                       const SizedBox(height: TokenSpace.space3),
                       Text(
                         'Transcripts and AI summaries of these activities are '
@@ -338,6 +330,7 @@ class _ConferenceDeleteDialogState
                 ),
                 onPressed:
                     snapshot.connectionState == ConnectionState.waiting ||
+                        summary == null ||
                         _deleting
                     ? null
                     : _delete,

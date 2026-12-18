@@ -6,6 +6,7 @@ import 'package:attenlume/data/local_database/database_provider.dart';
 import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
+import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/domain/services/recording_service.dart';
@@ -64,6 +65,14 @@ class _FakeCleanup extends ActivityTextCleanup {
   @override
   Future<void> allowSaves(List<String> activityIds) async =>
       allowed.addAll(activityIds);
+}
+
+class _UnreadableRepository extends ConferenceRepository {
+  _UnreadableRepository(super.db);
+
+  @override
+  Future<ConferenceDeletionSummary> deletionSummary(String id) async =>
+      throw StateError('database locked');
 }
 
 class _BusyRecorder implements RecordingService {
@@ -867,6 +876,33 @@ void main() {
     );
     expect(await repo.get(initial.id), isNotNull);
     expect(cleanup.allowed, [session.id]);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 if the counts cannot be read, Delete stays '
+      'off and nothing is thrown (Codex round 18)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final cleanup = _FakeCleanup();
+    await openDialog(tester, [
+      conferenceRepositoryProvider.overrideWithValue(_UnreadableRepository(db)),
+      activityTextCleanupProvider.overrideWithValue(cleanup),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    expect(
+      find.byKey(const Key('conference-delete-load-error')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Delete conference'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(tester.takeException(), isNull);
+    expect(await repo.get(initial.id), isNotNull);
   });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {
