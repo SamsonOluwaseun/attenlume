@@ -384,6 +384,35 @@ void main() {
     expect(controller.message, contains('saved for 1 of 3 parts'));
   });
 
+  test('P2-15 an unreadable saved part is kept and not offered as a retry '
+      '(Codex round 3)', () async {
+    await controller.setEnabled(true);
+    await controller.install();
+    final parts = [
+      for (var i = 0; i < 2; i++)
+        TranscriptionSource(
+          activityId: 'activity',
+          segmentId: 'segment-$i',
+          audioPath: 'part-$i.m4a',
+        ),
+    ];
+    final damaged = File(
+      '${directory.path}/transcripts-v1/activity/segment-1.json',
+    )..parent.createSync(recursive: true);
+    damaged.writeAsStringSync('not json');
+
+    await controller.transcribe(parts);
+
+    expect(engine.heard, ['part-0.m4a']);
+    expect(controller.message, contains('saved for 1 of 2 parts'));
+    expect(
+      controller.message,
+      contains('Part 2 already has saved text that could not be read'),
+    );
+    expect(controller.message, isNot(contains('retry')));
+    expect(damaged.readAsStringSync(), 'not json');
+  });
+
   test('P2-15 every part failing keeps the general failure message', () async {
     await controller.setEnabled(true);
     await controller.install();

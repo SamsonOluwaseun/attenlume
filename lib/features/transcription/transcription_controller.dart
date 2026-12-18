@@ -239,6 +239,9 @@ class TranscriptionController extends ChangeNotifier {
     var namesFailed = false;
     // Parts (1-based) that failed; the others carry on (P2-15).
     final failed = <int>[];
+    // Parts whose saved text cannot be read: kept, never replaced, so a
+    // retry cannot help them (Codex round 3).
+    final unreadable = <int>[];
     var saved = 0;
     await _run(() async {
       for (var index = 0; index < requested.length; index++) {
@@ -252,6 +255,8 @@ class TranscriptionController extends ChangeNotifier {
               namesFailed = true;
             case _PartResult.silent:
               break;
+            case _PartResult.unreadable:
+              unreadable.add(index + 1);
           }
         } on TranscriptionCancelledException {
           rethrow;
@@ -262,18 +267,28 @@ class TranscriptionController extends ChangeNotifier {
         }
       }
       if (_cancelled) return;
-      if (failed.isNotEmpty) {
-        final which = failed.length == 1
-            ? 'Part ${failed.single}'
-            : 'Parts ${failed.join(', ')}';
+      String parts(List<int> numbers) => numbers.length == 1
+          ? 'Part ${numbers.single}'
+          : 'Parts ${numbers.join(', ')}';
+      if (failed.isNotEmpty && saved == 0 && unreadable.isEmpty) {
+        message =
+            'Transcription could not finish. Your audio and saved text '
+            'are kept. Check model storage and try again.';
+      } else if (failed.isNotEmpty || unreadable.isNotEmpty) {
         // Only parts with saved text count; a silent part saved nothing.
-        message = saved == 0
-            ? 'Transcription could not finish. Your audio and saved text '
-                  'are kept. Check model storage and try again.'
-            : 'Transcript saved for $saved of '
-                  '${requested.length} parts. $which could not be '
-                  'transcribed; the audio is kept. Transcribe again to retry '
-                  '${failed.length == 1 ? 'it' : 'them'}.';
+        message = [
+          if (requested.length > 1)
+            'Transcript saved for $saved of ${requested.length} parts.',
+          if (failed.isNotEmpty)
+            '${parts(failed)} could not be transcribed; the audio is kept. '
+                'Transcribe again to retry '
+                '${failed.length == 1 ? 'it' : 'them'}.',
+          if (unreadable.isNotEmpty)
+            '${requested.length == 1 ? 'This recording' : parts(unreadable)} '
+                'already ${unreadable.length == 1 ? 'has' : 'have'} saved '
+                'text that could not be read. It was kept, not replaced; '
+                'transcribing again will not change it.',
+        ].join(' ');
       } else if (documents.isNotEmpty) {
         message = namesFailed
             ? 'Transcript saved, but session names could not be corrected. '
@@ -301,7 +316,8 @@ class TranscriptionController extends ChangeNotifier {
       return _PartResult.saved;
     }
     if (saved.state != TranscriptLoadState.missing) {
-      throw StateError('Saved transcript could not be read; it was kept.');
+      // Kept as it is; never overwritten by a new run.
+      return _PartResult.unreadable;
     }
     final engine = _engine = createEngine();
     try {
@@ -451,4 +467,4 @@ class TranscriptionController extends ChangeNotifier {
 }
 
 /// What happened to one part of a transcription job (P2-15).
-enum _PartResult { saved, savedNamesFailed, silent }
+enum _PartResult { saved, savedNamesFailed, silent, unreadable }
