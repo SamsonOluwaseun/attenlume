@@ -119,25 +119,38 @@ class CrashRecoveryGate extends ConsumerStatefulWidget {
 
 class _CrashRecoveryGateState extends ConsumerState<CrashRecoveryGate> {
   bool _shown = false;
+  late final RecoverySettlement _settlement;
 
   @override
   void initState() {
     super.initState();
-    final settlement = ref.read(recoverySettlementProvider);
+    _settlement = ref.read(recoverySettlementProvider);
     ref.listenManual(crashRecoveryReportProvider, (_, next) {
       if (_shown || next.isLoading) return;
       final report = next.value;
       if (next.hasError || report == null || !report.needsPrompt) {
-        settlement.settle();
+        _settlement.settle();
         return;
       }
       _shown = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _prompt(report));
+      // A post-frame callback does not ask for a frame; recovery can finish
+      // after the screen has settled, and a waiting shortcut must not stay
+      // blocked with no dialog shown (Codex round 2).
+      WidgetsBinding.instance.scheduleFrame();
     }, fireImmediately: true);
   }
 
+  @override
+  void dispose() {
+    // Gone before recovery could ask: shortcuts must not wait for it.
+    if (!_shown) _settlement.settle();
+    super.dispose();
+  }
+
   Future<void> _prompt(RecoveryReport report) async {
-    final settlement = ref.read(recoverySettlementProvider);
+    // The settlement is held from initState, so a gate disposed before this
+    // runs still settles without touching its ref.
     try {
       if (!mounted) return;
       final carryOn = await CrashRecoveryDialog.show(context, report);
@@ -148,7 +161,7 @@ class _CrashRecoveryGateState extends ConsumerState<CrashRecoveryGate> {
         carryOn,
       );
     } finally {
-      settlement.settle();
+      _settlement.settle();
     }
   }
 

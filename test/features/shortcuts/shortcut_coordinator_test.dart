@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'dart:io';
 
 import 'package:attenlume/app/app.dart';
@@ -373,6 +375,50 @@ void main() {
         hasLength(1),
       );
       expect(find.byType(RecordingScreen, skipOffstage: false), findsOneWidget);
+      if (find
+          .byKey(const Key('policy-reminder-cancel'))
+          .evaluate()
+          .isNotEmpty) {
+        await tester.tap(find.byKey(const Key('policy-reminder-cancel')));
+        await tester.pumpAndSettle();
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('P1-61 recovery that finishes after the screen settles still '
+        'shows its dialog first, and the shortcut waits for it', (
+      tester,
+    ) async {
+      final conf = await t.conference(name: 'Samlytics Conference 2026');
+      fakeBridge.initial = ShortcutCommand.parse(
+        Uri.parse('attenlume://record?source=tile'),
+      );
+      final recovery = Completer<RecoveryReport>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            crashRecoveryReportProvider.overrideWith((ref) => recovery.future),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await t.activities.listSummariesForConference(conf.id), isEmpty);
+
+      recovery.complete(
+        const RecoveryReport(unlinkedFiles: ['left-behind.m4a']),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('crash-recovery-dialog')), findsOneWidget);
+      expect(await t.activities.listSummariesForConference(conf.id), isEmpty);
+      await tester.tap(find.byKey(const Key('crash-recovery-ok')));
+      await tester.pumpAndSettle();
+      expect(
+        await t.activities.listSummariesForConference(conf.id),
+        hasLength(1),
+      );
       if (find
           .byKey(const Key('policy-reminder-cancel'))
           .evaluate()
