@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/theme/tokens.dart';
+import '../../data/filesystem/media_paths.dart';
+import '../../data/repositories/media_asset_repository.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/conference.dart';
 import '../../domain/services/recording_state.dart';
 import '../capture/recording_providers.dart';
-import '../storage_manager/storage_manager_providers.dart';
+import '../export/export_providers.dart';
 
 /// Whether a conference delete is running [P1-61]. Shortcuts that start a
 /// recording wait for it, so none starts on a session being deleted.
@@ -55,22 +57,29 @@ void leaveDeletedConference(BuildContext context, {bool toFirst = false}) {
   }
 }
 
-/// Confirmation dialog showing what will be removed when deleting a conference
-/// (FR-CONF-08, PRODUCT_SPEC 4.3).
+/// What the user did in [ConferenceDeleteDialog] [P1-64].
+enum ConferenceDeleteOutcome { cancelled, archived, deleted }
+
+enum _Choice { archive, everything }
+
+/// Asks what to do with a conference the user wants to delete, with a
+/// summary of what it holds (FR-CONF-08, PRODUCT_SPEC 4.3): archive it on
+/// this device (everything kept) or delete everything, recordings and
+/// photos included (ADR-087) [P1-64]. Nothing is pre-selected.
 class ConferenceDeleteDialog extends ConsumerStatefulWidget {
   const ConferenceDeleteDialog({super.key, required this.conference});
 
   final Conference conference;
 
-  static Future<bool> show(
+  static Future<ConferenceDeleteOutcome> show(
     BuildContext context, {
     required Conference conference,
   }) async {
-    final result = await showDialog<bool>(
+    final result = await showDialog<ConferenceDeleteOutcome>(
       context: context,
       builder: (context) => ConferenceDeleteDialog(conference: conference),
     );
-    return result ?? false;
+    return result ?? ConferenceDeleteOutcome.cancelled;
   }
 
   @override
@@ -82,12 +91,15 @@ class _ConferenceDeleteDialogState
     extends ConsumerState<ConferenceDeleteDialog> {
   late Future<ConferenceDeletionSummary> _summary;
 
-  /// True once Delete is pressed: the conference is being deleted, so the
-  /// dialog cannot be cancelled or dismissed until it finishes [P1-61].
-  bool _deleting = false;
+  /// Null until the user picks; an archived conference can only be deleted.
+  _Choice? _choice;
 
-  /// Shown when the database deletion failed; nothing was removed, so the
-  /// user can try again or cancel.
+  /// True while archiving or deleting: the dialog cannot be cancelled or
+  /// dismissed until it finishes [P1-61].
+  bool _working = false;
+
+  /// Why the last attempt did not go ahead; the user can try again or
+  /// cancel.
   String? _error;
 
   Conference get conference => widget.conference;
@@ -95,6 +107,7 @@ class _ConferenceDeleteDialogState
   @override
   void initState() {
     super.initState();
+    if (conference.isArchived) _choice = _Choice.everything;
     _load();
   }
 
@@ -107,29 +120,54 @@ class _ConferenceDeleteDialogState
         .deletionSummary(conference.id);
   }
 
-  Future<void> _delete() async {
+  Future<void> _go() async {
+    if (_choice == _Choice.archive) return _archive();
     final deletions = ref.read(conferenceDeletionsProvider)..begin();
     try {
-      await _deleteNow();
+      await _deleteEverything();
     } finally {
       deletions.end();
     }
   }
 
-  Future<void> _deleteNow() async {
+  Future<void> _archive() async {
     setState(() {
-      _deleting = true;
+      _working = true;
+      _error = null;
+    });
+    final navigator = Navigator.of(context);
+    final route = ModalRoute.of(context)!;
+    try {
+      await ref.read(conferenceRepositoryProvider).archive(conference.id);
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _working = false;
+          _error =
+              'The conference could not be archived. Try again, or cancel.';
+        });
+      }
+      return;
+    }
+    if (mounted) _close(navigator, route, ConferenceDeleteOutcome.archived);
+  }
+
+  /// Stages the conference's files, deletes its records, then removes the
+  /// staged files; anything that stops it before the records go puts the
+  /// files back (ADR-087) [P1-64].
+  Future<void> _deleteEverything() async {
+    setState(() {
+      _working = true;
       _error = null;
     });
     final repo = ref.read(conferenceRepositoryProvider);
     final activities = ref.read(activityRepositoryProvider);
-    final cleanup = ref.read(activityTextCleanupProvider);
+    final media = ref.read(mediaAssetRepositoryProvider);
+    final area = ref.read(deletingAreaProvider);
     final recorder = ref.read(recordingServiceProvider);
+    final exports = ref.read(exportServiceProvider);
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context)!;
-    // Text first, records last (ADR-086) [P1-61]: if anything stops part
-    // way (an error, or the app closing), the conference is still listed and
-    // can be deleted again, so no text is left that nothing points to.
     bool recordingIn(Set<String> ids) {
       final status = recorder.status;
       return ids.contains(status.activityId) &&
@@ -140,9 +178,9 @@ class _ConferenceDeleteDialogState
     const recordingMessage =
         'A recording in this conference is still running. Stop it, then '
         'delete the conference.';
-    final touched = <String>{};
-    var textRemoved = 0;
     var changed = false;
+    var deleted = false;
+    var left = 0;
     String? error;
     try {
       final confirmed = (await _summary).activityIds;
@@ -153,75 +191,108 @@ class _ConferenceDeleteDialogState
         changed = true;
       } else if (recordingIn(ids)) {
         error = recordingMessage;
+      } else if (exports.isRunning) {
+        error =
+            'An export is being written. Wait for it to finish, then '
+            'delete the conference.';
+      } else if (await _sharedElsewhere(media, ids)) {
+        error =
+            'Some recordings or photos of this conference are also used by '
+            'another conference, so nothing was deleted.';
       } else {
-        touched.addAll(ids);
-        final failed = await cleanup.remove(ids.toList());
-        textRemoved = ids.length - failed.length;
-        if (failed.isNotEmpty) {
+        // Moves everything aside; on failure it puts it all back itself.
+        var staged = false;
+        try {
+          await area.stage(conference.id, ids.toList());
+          staged = true;
+        } on Object {
           error =
-              'Transcripts or AI summaries of ${_activities(failed.length)} '
-              'could not all be removed, so the conference was not deleted. '
-              'Some of their text may already be gone'
-              '${textRemoved == 0 ? '' : ', and the text of the other ${_activities(textRemoved)} was removed'}. '
-              'Try again, or cancel.';
-        } else if (recordingIn(ids)) {
-          // A recording may have started on one of these sessions while the
-          // text was removed; check again just before the records go.
-          error = recordingMessage;
-        } else if (!await repo.deleteIfSessions(conference.id, ids)) {
-          // An activity was added meanwhile (a shortcut); it is not deleted
-          // unseen.
-          changed = true;
+              'Some files could not be moved for deleting (one may be open), '
+              'so nothing was deleted.';
+        }
+        if (staged) {
+          try {
+            if (recordingIn(ids)) {
+              // A recording may have started on one of these sessions while
+              // the files moved; check again just before the records go.
+              error = recordingMessage;
+            } else if (await repo.deleteIfSessions(conference.id, ids)) {
+              deleted = true;
+            } else {
+              // An activity was added meanwhile (a shortcut); it is not
+              // deleted unseen.
+              changed = true;
+            }
+          } on Object {
+            error =
+                'The conference could not be deleted, so nothing was removed.';
+          }
+          if (deleted) {
+            // The records are gone; staged files left now are removed at
+            // the next start.
+            await area.remove(conference.id);
+          } else {
+            try {
+              left = await area.restore(conference.id, ids);
+            } on Object {
+              left = -1;
+            }
+          }
         }
       }
     } on Object {
-      error = 'The conference could not be deleted.';
+      error = 'The conference could not be deleted, so nothing was removed.';
+    }
+    if (deleted) {
+      if (mounted) _close(navigator, route, ConferenceDeleteOutcome.deleted);
+      return;
     }
     if (changed) {
       error =
           'Activities were added to this conference while this was open, so '
-          'it was not deleted. Check the counts, then press Delete again.';
+          'nothing was deleted. Check the counts, then press Delete again.';
       if (mounted) setState(_load);
     }
-    if (error != null) {
-      // ADR-086: the text goes before the records, so some may already be
-      // gone; say so rather than imply nothing changed.
-      if (textRemoved > 0 && !error.contains('may already be gone')) {
-        error =
-            '$error The transcripts and AI summaries of '
-            '${_activities(textRemoved)} were already removed.';
-      }
-      if (!error.contains('Try again') && !error.contains('Delete again')) {
-        error = '$error Try again, or cancel.';
-      }
-      try {
-        await cleanup.allowSaves(touched.toList());
-      } on Object {
-        // Saves stay refused until the app restarts; nothing is lost.
-      }
-      if (mounted) {
-        setState(() {
-          _deleting = false;
-          _error = error;
-        });
-      }
-      return;
+    error ??= 'The conference could not be deleted, so nothing was removed.';
+    if (left != 0) {
+      error =
+          '$error Some of its files could not be put back yet; the app '
+          'puts them back when it next starts.';
     }
-    if (mounted) _close(navigator, route);
+    if (!error.contains('Delete again')) error = '$error Try again, or cancel.';
+    if (mounted) {
+      setState(() {
+        _working = false;
+        _error = error;
+      });
+    }
+  }
+
+  /// True when another conference's records name a file in this
+  /// conference's media folder; moving the folder would take it away.
+  Future<bool> _sharedElsewhere(
+    MediaAssetRepository media,
+    Set<String> ids,
+  ) async {
+    final prefix = '${MediaPaths.conferenceFolder(conference.id)}/';
+    final named = await media.namedFilePaths(excludingActivities: ids);
+    return named.any((path) => path.startsWith(prefix));
   }
 
   static bool _same(Set<String> a, Set<String> b) =>
       a.length == b.length && a.containsAll(b);
 
-  static String _activities(int n) => n == 1 ? '1 activity' : '$n activities';
-
-  /// Closes this dialog with "deleted", even if another screen (a shortcut
+  /// Closes this dialog with [outcome], even if another screen (a shortcut
   /// opening the recorder, say) came on top while it worked [P1-61].
-  void _close(NavigatorState navigator, Route<Object?> route) {
+  void _close(
+    NavigatorState navigator,
+    Route<Object?> route,
+    ConferenceDeleteOutcome outcome,
+  ) {
     if (route.isCurrent) {
-      navigator.pop(true);
+      navigator.pop(outcome);
     } else if (route.isActive) {
-      navigator.removeRoute(route, true);
+      navigator.removeRoute(route, outcome);
     }
   }
 
@@ -233,15 +304,17 @@ class _ConferenceDeleteDialogState
       future: _summary,
       builder: (context, snapshot) {
         final summary = snapshot.data;
+        final loading = snapshot.connectionState == ConnectionState.waiting;
         final audioMb = summary == null
             ? 0.0
             : (summary.audioBytes / (1024 * 1024));
         final photoMb = summary == null
             ? 0.0
             : (summary.photoBytes / (1024 * 1024));
+        final everything = _choice == _Choice.everything;
 
         return PopScope(
-          canPop: !_deleting,
+          canPop: !_working,
           child: AlertDialog(
             scrollable: true,
             shape: const RoundedRectangleBorder(
@@ -253,14 +326,14 @@ class _ConferenceDeleteDialogState
               'Delete ${conference.name}?',
               style: theme.textTheme.titleLarge,
             ),
-            content: snapshot.connectionState == ConnectionState.waiting
+            content: loading
                 ? const SizedBox(
                     height: 100,
                     child: Center(child: CircularProgressIndicator()),
                   )
                 : summary == null
-                // Without the counts nothing is confirmed, so Delete stays
-                // off [P1-61].
+                // Without the counts nothing is confirmed, so the action
+                // stays off [P1-61].
                 ? Text(
                     'What this conference holds could not be read, so it '
                     'cannot be deleted now. Cancel and try again.',
@@ -274,10 +347,10 @@ class _ConferenceDeleteDialogState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'This will permanently delete this conference and its records from the database:',
+                        'This conference holds:',
                         style: theme.textTheme.bodyMedium,
                       ),
-                      const SizedBox(height: TokenSpace.space3),
+                      const SizedBox(height: TokenSpace.space2),
                       _itemRow(context, 'Activities', '${summary.activities}'),
                       _itemRow(
                         context,
@@ -292,18 +365,69 @@ class _ConferenceDeleteDialogState
                       _itemRow(context, 'Bookmarks', '${summary.bookmarks}'),
                       const SizedBox(height: TokenSpace.space3),
                       Text(
-                        'Transcripts and AI summaries of these activities are '
-                        'deleted too.',
-                        key: const Key('conference-delete-text-note'),
-                        style: theme.textTheme.bodyMedium,
+                        conference.isArchived
+                            ? 'It is already archived. Deleting removes '
+                                  'everything below from this device.'
+                            : 'What should happen to it?',
+                        style: theme.textTheme.titleSmall,
                       ),
                       const SizedBox(height: TokenSpace.space2),
-                      Text(
-                        'This action cannot be undone. Source recordings and photos on disk are not removed automatically.',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
+                      AbsorbPointer(
+                        absorbing: _working,
+                        child: RadioGroup<_Choice>(
+                          groupValue: _choice,
+                          onChanged: (value) => setState(() {
+                            _choice = value;
+                            _error = null;
+                          }),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (!conference.isArchived)
+                                const RadioListTile<_Choice>(
+                                  key: Key('conference-delete-choice-archive'),
+                                  value: _Choice.archive,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text('Archive it on this device'),
+                                  subtitle: Text(
+                                    'Hidden from your conferences. Recordings, '
+                                    'photos, transcripts and AI summaries stay '
+                                    'on this device. Restore or delete it later '
+                                    'from Archived.',
+                                  ),
+                                ),
+                              RadioListTile<_Choice>(
+                                key: const Key(
+                                  'conference-delete-choice-everything',
+                                ),
+                                value: _Choice.everything,
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text('Delete everything'),
+                                subtitle: Text(
+                                  'Removes the conference, its recordings '
+                                  '(${audioMb.toStringAsFixed(1)} MB), photos '
+                                  '(${photoMb.toStringAsFixed(1)} MB), '
+                                  'transcripts and AI summaries from this '
+                                  'device.',
+                                  key: const Key('conference-delete-text-note'),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+                      if (everything) ...[
+                        const SizedBox(height: TokenSpace.space2),
+                        Text(
+                          'This cannot be undone. Export the conference first '
+                          'if you want a copy. Exports you already saved '
+                          'elsewhere are not touched.',
+                          key: const Key('conference-delete-warning'),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
                       if (_error != null) ...[
                         const SizedBox(height: TokenSpace.space2),
                         Text(
@@ -318,23 +442,30 @@ class _ConferenceDeleteDialogState
                   ),
             actions: [
               TextButton(
-                onPressed: _deleting
+                onPressed: _working
                     ? null
-                    : () => Navigator.of(context).pop(false),
+                    : () =>
+                          Navigator.of(context)
+                              .pop(ConferenceDeleteOutcome.cancelled),
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: theme.colorScheme.error,
-                  foregroundColor: theme.colorScheme.onError,
-                ),
+                key: const Key('conference-delete-confirm'),
+                style: everything
+                    ? FilledButton.styleFrom(
+                        backgroundColor: theme.colorScheme.error,
+                        foregroundColor: theme.colorScheme.onError,
+                      )
+                    : null,
                 onPressed:
-                    snapshot.connectionState == ConnectionState.waiting ||
-                        summary == null ||
-                        _deleting
+                    loading || summary == null || _working || _choice == null
                     ? null
-                    : _delete,
-                child: const Text('Delete conference'),
+                    : _go,
+                child: Text(switch (_choice) {
+                  _Choice.archive => 'Archive conference',
+                  _Choice.everything => 'Delete everything',
+                  null => 'Choose an option',
+                }),
               ),
             ],
           ),

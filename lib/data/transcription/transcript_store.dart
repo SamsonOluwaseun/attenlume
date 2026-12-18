@@ -5,7 +5,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import '../../domain/transcription/transcript.dart';
+import '../filesystem/move_merging.dart';
 
 enum TranscriptLoadState { missing, ready, corrupt, unavailable }
 
@@ -364,6 +367,55 @@ class TranscriptStore {
         );
       }
       await folder.delete(recursive: true);
+    });
+  }
+
+  /// Moves every saved transcript of [activityId] into `<into>/<activityId>/`
+  /// while its conference is being deleted (ADR-087) [P1-64]. Takes the same
+  /// lock and checks as [deleteActivity]; later saves for the session are
+  /// refused until [restoreActivity] or [allowSaves]. A missing folder is
+  /// not an error; a link or file in its place is refused, never followed.
+  Future<void> stageActivity(String activityId, Directory into) async {
+    validateTranscriptId(activityId);
+    final folder = _withoutTrailingSeparator(
+      Directory.fromUri(_directory.uri.resolve('$activityId/')).path,
+    );
+    await _serialized(_file(activityId, 'scan'), () async {
+      _deleted.add(_folderKey(_file(activityId, 'scan')));
+      await _checkPath(_file(activityId, 'scan'));
+      final type = await FileSystemEntity.type(folder, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return;
+      if (type != FileSystemEntityType.directory) {
+        throw const FileSystemException(
+          'Transcript directories must not be links or files',
+        );
+      }
+      await into.create(recursive: true);
+      await Directory(folder).rename(p.join(into.path, activityId));
+    });
+  }
+
+  /// Puts back what [stageActivity] moved into [from], merging with anything
+  /// saved there meanwhile and never overwriting it, then allows saves again
+  /// (ADR-087) [P1-64]. Returns the number of entries whose place was taken;
+  /// they stay in [from].
+  Future<int> restoreActivity(String activityId, Directory from) async {
+    validateTranscriptId(activityId);
+    final folder = _withoutTrailingSeparator(
+      Directory.fromUri(_directory.uri.resolve('$activityId/')).path,
+    );
+    return _serialized(_file(activityId, 'scan'), () async {
+      try {
+        final staged = p.join(from.path, activityId);
+        if (await FileSystemEntity.type(staged, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          return 0;
+        }
+        await _checkPath(_file(activityId, 'scan'));
+        return await moveMerging(staged, folder);
+      } finally {
+        allowSaves(activityId);
+      }
     });
   }
 

@@ -399,13 +399,19 @@ class _ConferenceWizardScreenState
     final conf = _existingConference;
     if (conf == null) return;
 
-    final deleted = await ConferenceDeleteDialog.show(
+    final outcome = await ConferenceDeleteDialog.show(
       context,
       conference: conf,
     );
-
-    if (deleted && mounted) {
-      leaveDeletedConference(context, toFirst: true);
+    if (!mounted) return;
+    switch (outcome) {
+      case ConferenceDeleteOutcome.deleted:
+        leaveDeletedConference(context, toFirst: true);
+      case ConferenceDeleteOutcome.archived:
+        // As after Archive conference on this screen.
+        Navigator.of(context).pop();
+      case ConferenceDeleteOutcome.cancelled:
+        break;
     }
   }
 
