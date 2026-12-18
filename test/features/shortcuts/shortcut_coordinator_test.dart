@@ -507,6 +507,34 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('P1-61 a start still waiting when the app closes does nothing '
+        'and throws nothing (Codex round 16)', (tester) async {
+      final spy = _SpyCoordinator();
+      final recovery = Completer<RecoveryReport>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            shortcutCoordinatorProvider.overrideWithValue(spy),
+            crashRecoveryReportProvider.overrideWith((ref) => recovery.future),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pump();
+      fakeBridge.send(
+        ShortcutCommand.parse(Uri.parse('attenlume://record?source=tile'))!,
+      );
+      await tester.pump();
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      recovery.complete(const RecoveryReport());
+      await tester.pumpAndSettle();
+      expect(spy.seen, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('P1-61 recovery that finishes after the screen settles still '
         'shows its dialog first, and the shortcut waits for it', (
       tester,

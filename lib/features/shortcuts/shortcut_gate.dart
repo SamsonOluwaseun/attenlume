@@ -51,8 +51,10 @@ class _ShortcutGateState extends ConsumerState<ShortcutGate> {
     if (command.action == ShortcutAction.stopRecording) _stopsSeen++;
     if (_startsRecording.contains(command.action)) {
       final stopsBefore = _stopsSeen;
-      await _recoveryDealtWith();
+      // Read before waiting: the gate may be disposed meanwhile.
       final deletions = ref.read(conferenceDeletionsProvider);
+      await _recoveryDealtWith();
+      if (!mounted) return;
       while (mounted && deletions.running) {
         await deletions.idle;
       }
