@@ -55,9 +55,27 @@ Open **Settings > Support Attenlume** at any time on eligible direct builds,
 even after dismissing reminders. You can also [support Attenlume on PayPal](https://www.paypal.com/donate/?hosted_button_id=EMQCVQHTPDR2U).
 Choose GBP 5, 10, 20 or a custom amount there; gifts are entirely voluntary.
 
-## New in 0.1.11
+## New in 0.1.12
 
-The 0.1.11 Android and Windows test builds include the following changes:
+The 0.1.12 Android and Windows test builds include the following changes:
+
+- Deleting a conference now asks what to do: **archive it on this device**
+  (hidden, everything kept, restore later) or **delete everything**, which
+  also removes its recordings, photos, transcripts and AI summaries. The
+  dialog shows what the conference holds first.
+- Deleting everything is done in stages. If anything fails before the
+  records go, the files are put back; a delete cut short is finished or
+  undone the next time the app starts. A delete is refused while that
+  conference is recording or an export is being written.
+- Long recordings are transcribed in full and faster, up to four hours of
+  audio per recording. Summaries of long sessions keep every part, and the
+  summary context is sized by device memory.
+- Record shortcuts wait for crash recovery and for a conference delete to
+  finish before starting.
+
+## Earlier: 0.1.11
+
+The 0.1.11 builds included:
 
 - Import external MP3, M4A, WAV and AAC audio into a conference activity, with
   progress and cancellation. Imported MP3/WAV/AAC files support playback,
