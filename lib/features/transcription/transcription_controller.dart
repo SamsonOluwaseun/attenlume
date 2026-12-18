@@ -288,6 +288,11 @@ class TranscriptionController extends ChangeNotifier {
                 'already ${unreadable.length == 1 ? 'has' : 'have'} saved '
                 'text that could not be read. It was kept, not replaced; '
                 'transcribing again will not change it.',
+          // A retry reuses saved text and does not try name fixes again,
+          // so this must be said now (Codex round 5).
+          if (namesFailed)
+            'Session names could not be corrected in the saved text; '
+                'review it for recognition errors.',
         ].join(' ');
       } else if (documents.isNotEmpty) {
         message = namesFailed

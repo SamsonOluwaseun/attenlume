@@ -639,4 +639,26 @@ void main() {
     );
     expect(controller.documents.single.machineSpans.first.text, 'Machine 0');
   });
+
+  test('P2-15 a failed name fix is still reported when another part fails '
+      '(Codex round 5)', () async {
+    replaceController(store: _FailingCorrectionsStore(directory));
+    final parts = [
+      for (var i = 0; i < 2; i++)
+        TranscriptionSource(
+          activityId: 'activity',
+          segmentId: 'segment-$i',
+          audioPath: 'part-$i.m4a',
+          hint: 'Samlytics',
+        ),
+    ];
+    engine.text = 'SamlyTix Data Services';
+    engine.failing.add('part-1.m4a');
+
+    await controller.transcribe(parts);
+
+    expect(controller.message, contains('saved for 1 of 2 parts'));
+    expect(controller.message, contains('Part 2 could not be transcribed'));
+    expect(controller.message, contains('names could not be corrected'));
+  });
 }
