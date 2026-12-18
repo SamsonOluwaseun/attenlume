@@ -68,8 +68,9 @@ The 0.1.12 Android and Windows test builds include the following changes:
   undone the next time the app starts. A delete is refused while that
   conference is recording or an export is being written.
 - Long recordings are transcribed in full and faster, up to four hours of
-  audio per recording. Summaries of long sessions keep every part, and the
-  summary context is sized by device memory.
+  audio per recording. Summaries of long sessions keep every part. On
+  Windows the summary context is sized by device memory; Android memory
+  detection is still pending.
 - Record shortcuts wait for crash recovery and for a conference delete to
   finish before starting.
 
