@@ -339,6 +339,24 @@ class ConferenceRepository {
   Future<void> delete(String id) =>
       (_db.delete(_db.conferences)..where((c) => c.id.equals(id))).go();
 
+  /// Deletes the conference only if its activities are exactly [sessionIds],
+  /// checked and deleted in one transaction, so no activity added meanwhile
+  /// (a shortcut starting a recording, say) is removed without its text
+  /// being cleaned first [P1-61]. Returns false and deletes nothing if the
+  /// activities differ.
+  Future<bool> deleteIfSessions(String id, Set<String> sessionIds) =>
+      _db.transaction(() async {
+        final rows = await (_db.select(
+          _db.activities,
+        )..where((a) => a.conferenceId.equals(id))).get();
+        final now = {for (final a in rows) a.id};
+        if (now.length != sessionIds.length || !now.containsAll(sessionIds)) {
+          return false;
+        }
+        await delete(id);
+        return true;
+      });
+
   // Goals (FR-CONF-04).
 
   /// Adds a goal at the end. [priority] 1 to 3 marks a priority goal.

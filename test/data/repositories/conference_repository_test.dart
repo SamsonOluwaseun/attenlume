@@ -299,4 +299,20 @@ void main() {
       expect(await t.conferences.goalsFor(c.id), isEmpty);
     });
   });
+
+  test('P1-61 FR-CONF-08 deleteIfSessions deletes only when the activities '
+      'are the ones whose text was cleaned', () async {
+    final c = await t.conferences.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final typeId = (await t.activities.types()).first.id;
+    final a = await t.activities.create(conferenceId: c.id, typeId: typeId);
+    final b = await t.activities.create(conferenceId: c.id, typeId: typeId);
+
+    expect(await t.conferences.deleteIfSessions(c.id, {a.id}), isFalse);
+    expect(await t.conferences.get(c.id), isNotNull);
+    expect(await t.conferences.deleteIfSessions(c.id, {a.id, b.id}), isTrue);
+    expect(await t.conferences.get(c.id), isNull);
+  });
 }

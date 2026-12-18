@@ -8,6 +8,9 @@ import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/device_timezone.dart';
+import 'package:attenlume/domain/services/recording_service.dart';
+import 'package:attenlume/domain/services/recording_state.dart';
+import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/conferences/conference_delete_dialog.dart';
 import 'package:attenlume/features/conferences/conference_home_screen.dart';
 import 'package:attenlume/features/conferences/conference_wizard_screen.dart';
@@ -61,6 +64,19 @@ class _FakeCleanup extends ActivityTextCleanup {
   @override
   Future<void> allowSaves(List<String> activityIds) async =>
       allowed.addAll(activityIds);
+}
+
+class _BusyRecorder implements RecordingService {
+  _BusyRecorder(this.activityId);
+
+  final String activityId;
+
+  @override
+  RecordingStatus get status =>
+      RecordingStatus(state: RecordingState.recording, activityId: activityId);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -512,7 +528,9 @@ void main() {
       tester
           .widget<Text>(find.byKey(const Key('conference-delete-error')))
           .data,
-      contains('transcripts and AI summaries of its 1 activity were removed'),
+      contains(
+        'transcripts and AI summaries of 1 activity were already removed',
+      ),
     );
     expect(
       tester
@@ -708,6 +726,74 @@ void main() {
       findsNothing,
     );
     expect(find.text('Open conference', skipOffstage: false), findsOneWidget);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 an activity added while the text is removed '
+      'is cleaned too before the records go (Codex round 13)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    final typeId = (await acts.types()).first.id;
+    final first = await acts.create(conferenceId: initial.id, typeId: typeId);
+    String? added;
+    final cleanup = _FakeCleanup(
+      onRemove: (ids) async {
+        // A shortcut starts a recording in this conference meanwhile.
+        added ??= (await acts.create(
+          conferenceId: initial.id,
+          typeId: typeId,
+        )).id;
+        return <String>{};
+      },
+    );
+    bool? result;
+    await openDialog(
+      tester,
+      [activityTextCleanupProvider.overrideWithValue(cleanup)],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(result, isTrue);
+    expect(cleanup.removed, [first.id, added]);
+    expect(await repo.get(initial.id), isNull);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 a conference with a recording running is not '
+      'deleted (Codex round 13)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    final session = await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    final cleanup = _FakeCleanup();
+    await openDialog(tester, [
+      activityTextCleanupProvider.overrideWithValue(cleanup),
+      recordingServiceProvider.overrideWithValue(_BusyRecorder(session.id)),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('conference-delete-error')))
+          .data,
+      contains('still running'),
+    );
+    expect(cleanup.removed, isEmpty);
+    expect(await repo.get(initial.id), isNotNull);
   });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {

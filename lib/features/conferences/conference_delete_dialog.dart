@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme/tokens.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/conference.dart';
+import '../../domain/services/recording_state.dart';
+import '../capture/recording_providers.dart';
 import '../storage_manager/storage_manager_providers.dart';
 
 /// Leaves a screen of a conference that no longer exists [P1-61]. When the
@@ -77,40 +79,71 @@ class _ConferenceDeleteDialogState
     final repo = ref.read(conferenceRepositoryProvider);
     final activities = ref.read(activityRepositoryProvider);
     final cleanup = ref.read(activityTextCleanupProvider);
+    final recorder = ref.read(recordingServiceProvider);
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context)!;
-    // Text first, records last [P1-61]: if anything stops part way (an
-    // error, or the app closing), the conference is still listed and can be
-    // deleted again, so no text is left that nothing points to.
-    List<String> sessionIds = const [];
-    String? error;
+    // Text first, records last (ADR-086) [P1-61]: if anything stops part
+    // way (an error, or the app closing), the conference is still listed and
+    // can be deleted again, so no text is left that nothing points to.
+    final touched = <String>{};
     var textRemoved = 0;
+    String? error;
     try {
-      final sessions = await activities.listForConference(conference.id);
-      sessionIds = [for (final s in sessions) s.id];
-      final failed = await cleanup.remove(sessionIds);
-      textRemoved = sessionIds.length - failed.length;
-      if (failed.isNotEmpty) {
+      var deleted = false;
+      // An activity added while the text is removed (a shortcut) is cleaned
+      // too; the records go only when the list is unchanged.
+      for (
+        var attempt = 0;
+        attempt < 3 && !deleted && error == null;
+        attempt++
+      ) {
+        final ids = {
+          for (final s in await activities.listForConference(conference.id))
+            s.id,
+        };
+        final status = recorder.status;
+        if (ids.contains(status.activityId) &&
+            status.state != RecordingState.idle &&
+            status.state != RecordingState.saved) {
+          error =
+              'A recording in this conference is still running. Stop it, '
+              'then delete the conference.';
+          break;
+        }
+        final fresh = ids.difference(touched).toList();
+        touched.addAll(fresh);
+        final failed = await cleanup.remove(fresh);
+        textRemoved += fresh.length - failed.length;
+        if (failed.isNotEmpty) {
+          error =
+              'Transcripts or AI summaries of ${_activities(failed.length)} '
+              'could not all be removed, so the conference was not deleted. '
+              'Some of their text may already be gone'
+              '${textRemoved == 0 ? '' : ', and the text of the other ${_activities(textRemoved)} was removed'}. '
+              'Try again, or cancel.';
+          break;
+        }
+        deleted = await repo.deleteIfSessions(conference.id, ids);
+      }
+      if (!deleted && error == null) {
         error =
-            'Transcripts or AI summaries of ${_activities(failed.length)} '
-            'could not be removed, so the conference was not deleted.'
-            '${textRemoved > 0 ? ' The text of the other ${_activities(textRemoved)} was removed.' : ''}'
-            ' Try again, or cancel.';
-      } else {
-        await repo.delete(conference.id);
+            'Activities were being added to this conference, so it was not '
+            'deleted. Try again, or cancel.';
       }
     } on Object {
-      // ADR-086: the text goes before the records, so it may already be
-      // gone; say so rather than imply nothing changed.
-      error = textRemoved > 0
-          ? 'The conference could not be deleted, but the transcripts and AI '
-                'summaries of its ${_activities(textRemoved)} were removed. '
-                'Try again, or cancel.'
-          : 'The conference could not be deleted. Try again, or cancel.';
+      error = 'The conference could not be deleted.';
     }
     if (error != null) {
+      // ADR-086: the text goes before the records, so some may already be
+      // gone; say so rather than imply nothing changed.
+      if (textRemoved > 0 && !error.contains('may already be gone')) {
+        error =
+            '$error The transcripts and AI summaries of '
+            '${_activities(textRemoved)} were already removed.';
+      }
+      if (!error.contains('Try again')) error = '$error Try again, or cancel.';
       try {
-        await cleanup.allowSaves(sessionIds);
+        await cleanup.allowSaves(touched.toList());
       } on Object {
         // Saves stay refused until the app restarts; nothing is lost.
       }
