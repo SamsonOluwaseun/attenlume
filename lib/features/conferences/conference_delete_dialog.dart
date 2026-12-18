@@ -6,6 +6,24 @@ import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/conference.dart';
 import '../storage_manager/storage_manager_providers.dart';
 
+/// Leaves a screen of a conference that no longer exists [P1-61]. When the
+/// screen is on top it pops back (to the first screen with [toFirst]). When
+/// another screen came on top meanwhile (a shortcut opening the recorder,
+/// say), only this screen is removed and the newer one stays open.
+void leaveDeletedConference(BuildContext context, {bool toFirst = false}) {
+  final navigator = Navigator.of(context);
+  final own = ModalRoute.of(context);
+  if (own == null || own.isCurrent) {
+    if (toFirst) {
+      navigator.popUntil((route) => route.isFirst);
+    } else {
+      navigator.pop();
+    }
+  } else if (own.isActive && !own.isFirst) {
+    navigator.removeRoute(own);
+  }
+}
+
 /// Confirmation dialog showing what will be removed when deleting a conference
 /// (FR-CONF-08, PRODUCT_SPEC 4.3).
 class ConferenceDeleteDialog extends ConsumerStatefulWidget {

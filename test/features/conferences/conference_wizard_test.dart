@@ -630,6 +630,77 @@ void main() {
     expect(result, isTrue);
   });
 
+  testWidgets('P1-61 FR-CONF-08 deleting from the edit screen leaves a screen '
+      'opened meanwhile open (Codex round 8)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    final gate = Completer<void>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          deviceTimezoneServiceProvider.overrideWithValue(
+            const _FakeDeviceTimezoneService(),
+          ),
+          activityTextCleanupProvider.overrideWithValue((id) => gate.future),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      ConferenceHomeScreen(conferenceId: initial.id),
+                ),
+              ),
+              child: const Text('Open conference'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Edit conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Delete conference'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete conference'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    // A shortcut opens the recorder while the text is being removed.
+    tester
+        .state<NavigatorState>(find.byType(Navigator))
+        .push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('Recorder')),
+          ),
+        );
+    await tester.pumpAndSettle();
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Recorder'), findsOneWidget);
+    expect(
+      find.byType(ConferenceWizardScreen, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      find.byType(ConferenceHomeScreen, skipOffstage: false),
+      findsNothing,
+    );
+    expect(find.text('Open conference', skipOffstage: false), findsOneWidget);
+  });
+
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {
     Future<(String, String, String)> seed() async {
       final conf = await repo.create(

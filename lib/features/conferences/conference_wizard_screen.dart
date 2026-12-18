@@ -405,14 +405,7 @@ class _ConferenceWizardScreenState
     );
 
     if (deleted && mounted) {
-      // A screen opened on top during the delete (a shortcut, say) stays
-      // open; only this screen of the deleted conference goes [P1-61].
-      final own = ModalRoute.of(context);
-      if (own == null || own.isCurrent) {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      } else if (own.isActive && !own.isFirst) {
-        Navigator.of(context).removeRoute(own);
-      }
+      leaveDeletedConference(context, toFirst: true);
     }
   }
 
