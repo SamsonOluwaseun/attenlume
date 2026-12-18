@@ -31,6 +31,10 @@ class TranscriptStore {
 
   final Directory _root;
   static final Map<String, Future<void>> _writers = {};
+
+  /// Session folders deleted in this app run [P1-61]. A transcription still
+  /// running when its session is deleted must not save its text back.
+  static final Set<String> _deleted = {};
   static int _temporaryId = 0;
   static const maxDocumentBytes = 16 * 1024 * 1024;
 
@@ -45,8 +49,10 @@ class TranscriptStore {
 
   Future<void> _checkPath(File file, {bool create = false}) async {
     for (final directory in [_root, _directory, file.parent]) {
+      // A path ending in a separator is reported as not found, which would
+      // let a link or file in a folder's place pass this check [P1-61].
       final type = await FileSystemEntity.type(
-        directory.path,
+        _withoutTrailingSeparator(directory.path),
         followLinks: false,
       );
       if (type != FileSystemEntityType.notFound &&
@@ -329,8 +335,8 @@ class TranscriptStore {
   /// corrections and superseded copies) when the session itself is deleted
   /// [P1-61]. Waits for a write in progress for the session. A missing folder
   /// is not an error; a link or file in its place is refused, never
-  /// followed. A transcription that finishes after this may save again; the
-  /// caller deletes the session first, so that text is never shown.
+  /// followed. Any later write for the session (a transcription still
+  /// running, for example) is refused, so the text cannot come back.
   Future<void> deleteActivity(String activityId) async {
     validateTranscriptId(activityId);
     final folder = Directory.fromUri(_directory.uri.resolve('$activityId/'));
@@ -338,6 +344,7 @@ class TranscriptStore {
     // write in progress (or queued first) finishes before the delete, and
     // none runs during it.
     await _serialized(_file(activityId, 'scan'), () async {
+      _deleted.add(_folderKey(_file(activityId, 'scan')));
       await _checkPath(_file(activityId, 'scan'));
       final type = await FileSystemEntity.type(folder.path, followLinks: false);
       if (type == FileSystemEntityType.notFound) return;
@@ -359,9 +366,7 @@ class TranscriptStore {
   /// Runs [action] under a lock for the session folder holding [file]: all
   /// writes of one session, and deleting it, take turns [P1-61].
   Future<T> _serialized<T>(File file, Future<T> Function() action) async {
-    final key = Platform.isWindows
-        ? file.parent.absolute.path.toLowerCase()
-        : file.parent.absolute.path;
+    final key = _folderKey(file);
     final previous = _writers[key] ?? Future<void>.value();
     final complete = Completer<void>();
     _writers[key] = complete.future;
@@ -376,7 +381,16 @@ class TranscriptStore {
     }
   }
 
+  static String _folderKey(File file) => Platform.isWindows
+      ? file.parent.absolute.path.toLowerCase()
+      : file.parent.absolute.path;
+
+  /// Always called under [_serialized], so it cannot pass this check while
+  /// [deleteActivity] runs.
   Future<void> _write(File file, TranscriptDocument document) async {
+    if (_deleted.contains(_folderKey(file))) {
+      throw StateError('This session was deleted; its text is not saved');
+    }
     final bytes = utf8.encode(jsonEncode(document.toJson()));
     if (bytes.length > maxDocumentBytes) {
       throw ArgumentError('Transcript exceeds the supported size');
@@ -406,5 +420,13 @@ class TranscriptStore {
       if (handle != null) await handle.close();
       if (owned && await temp.exists()) await temp.delete();
     }
+  }
+
+  static String _withoutTrailingSeparator(String path) {
+    var end = path.length;
+    while (end > 1 && (path[end - 1] == '/' || path[end - 1] == r'\')) {
+      end--;
+    }
+    return path.substring(0, end);
   }
 }

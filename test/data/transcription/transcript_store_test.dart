@@ -245,4 +245,45 @@ void main() {
       isEmpty,
     );
   });
+
+  test('P1-61 a transcription finished after its session was deleted does '
+      'not save its text back (Codex round 6)', () async {
+    await store.saveOriginal(sampleDocument());
+    await store.deleteActivity('activity-1');
+
+    await expectLater(
+      store.saveOriginal(sampleDocument()),
+      throwsA(isA<StateError>()),
+    );
+    expect(
+      Directory('${root.path}/transcripts-v1/activity-1').existsSync(),
+      isFalse,
+    );
+  });
+
+  test(
+    'P1-61 a save queued behind the delete is refused (Codex round 6)',
+    () async {
+      final deleting = store.deleteActivity('activity-1');
+      final saving = store.saveOriginal(sampleDocument());
+      await deleting;
+      await expectLater(saving, throwsA(isA<StateError>()));
+      expect(
+        Directory('${root.path}/transcripts-v1/activity-1').existsSync(),
+        isFalse,
+      );
+    },
+  );
+
+  test('P1-61 a file in place of the transcripts folder is refused on save '
+      'and delete', () async {
+    File('${root.path}/transcripts-v1').writeAsStringSync('not a folder');
+    // Refused either way; the folder's stand-in is never written through.
+    await expectLater(store.saveOriginal(sampleDocument()), throwsA(anything));
+    await expectLater(
+      store.deleteActivity('activity-1'),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(File('${root.path}/transcripts-v1').existsSync(), isTrue);
+  });
 }
