@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/services/crash_recovery_service.dart';
 import '../../platform/shortcuts/shortcut_command.dart';
 import '../capture/recording_providers.dart';
+import '../conferences/conference_delete_dialog.dart';
 import 'shortcut_providers.dart';
 
 /// Listens for shortcut triggers (launcher shortcuts, Quick Settings tile,
@@ -42,16 +43,27 @@ class _ShortcutGateState extends ConsumerState<ShortcutGate> {
   }
 
   Future<void> _handleCommand(ShortcutCommand command) async {
-    // Only commands that can start a recording wait. Stop, bookmark and
+    // Only commands that can start a recording wait: for the recovery
+    // dialog and for a conference delete in progress. Stop, bookmark and
     // photo act at once, as before, so one pressed while the dialog shows
-    // is never replayed later on a recording the user resumes [P1-61].
+    // is never replayed later on a recording the user resumes; a stop also
+    // cancels any start still waiting [P1-61].
+    if (command.action == ShortcutAction.stopRecording) _stopsSeen++;
     if (_startsRecording.contains(command.action)) {
+      final stopsBefore = _stopsSeen;
       await _recoveryDealtWith();
+      final deletions = ref.read(conferenceDeletionsProvider);
+      while (mounted && deletions.running) {
+        await deletions.idle;
+      }
+      if (_stopsSeen != stopsBefore) return;
     }
     if (!mounted) return;
     final coordinator = ref.read(shortcutCoordinatorProvider);
     await coordinator.handleCommand(command);
   }
+
+  int _stopsSeen = 0;
 
   static const _startsRecording = {
     ShortcutAction.startRecording,

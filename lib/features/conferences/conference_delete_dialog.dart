@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +9,33 @@ import '../../domain/models/conference.dart';
 import '../../domain/services/recording_state.dart';
 import '../capture/recording_providers.dart';
 import '../storage_manager/storage_manager_providers.dart';
+
+/// Whether a conference delete is running [P1-61]. Shortcuts that start a
+/// recording wait for it, so none starts on a session being deleted.
+class ConferenceDeletions {
+  int _running = 0;
+  Completer<void>? _idle;
+
+  bool get running => _running > 0;
+
+  /// Completes when no delete is running.
+  Future<void> get idle => _idle?.future ?? Future<void>.value();
+
+  void begin() {
+    if (_running++ == 0) _idle = Completer<void>();
+  }
+
+  void end() {
+    if (--_running == 0) {
+      _idle?.complete();
+      _idle = null;
+    }
+  }
+}
+
+final conferenceDeletionsProvider = Provider<ConferenceDeletions>(
+  (ref) => ConferenceDeletions(),
+);
 
 /// Leaves a screen of a conference that no longer exists [P1-61]. When the
 /// screen is on top it pops back (to the first screen with [toFirst]). When
@@ -72,6 +101,15 @@ class _ConferenceDeleteDialogState
   }
 
   Future<void> _delete() async {
+    final deletions = ref.read(conferenceDeletionsProvider)..begin();
+    try {
+      await _deleteNow();
+    } finally {
+      deletions.end();
+    }
+  }
+
+  Future<void> _deleteNow() async {
     setState(() {
       _deleting = true;
       _error = null;

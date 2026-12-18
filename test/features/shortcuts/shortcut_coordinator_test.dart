@@ -10,6 +10,7 @@ import 'package:attenlume/domain/services/crash_recovery_service.dart';
 import 'package:attenlume/domain/services/recording_service.dart';
 import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/capture/recording_screen.dart';
+import 'package:attenlume/features/conferences/conference_delete_dialog.dart';
 import 'package:attenlume/features/conferences/conference_wizard_screen.dart';
 import 'package:attenlume/features/onboarding/welcome_screen.dart';
 import 'package:attenlume/features/shortcuts/shortcut_coordinator.dart';
@@ -431,6 +432,78 @@ void main() {
         ShortcutAction.takePhoto,
         ShortcutAction.startRecording,
       ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('P1-61 a start shortcut waits for a conference delete in '
+        'progress (Codex round 15)', (tester) async {
+      final spy = _SpyCoordinator();
+      final deletions = ConferenceDeletions()..begin();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            shortcutCoordinatorProvider.overrideWithValue(spy),
+            conferenceDeletionsProvider.overrideWithValue(deletions),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async => const RecoveryReport(),
+            ),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      fakeBridge.send(
+        ShortcutCommand.parse(Uri.parse('attenlume://record?source=tile'))!,
+      );
+      fakeBridge.send(
+        ShortcutCommand.parse(Uri.parse('attenlume://bookmark?source=tile'))!,
+      );
+      await tester.pumpAndSettle();
+      expect(spy.seen, [ShortcutAction.bookmark]);
+
+      deletions.end();
+      await tester.pumpAndSettle();
+      expect(spy.seen, [
+        ShortcutAction.bookmark,
+        ShortcutAction.startRecording,
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('P1-61 a stop pressed after a waiting start cancels it '
+        '(Codex round 15)', (tester) async {
+      final spy = _SpyCoordinator();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            shortcutBridgeProvider.overrideWithValue(fakeBridge),
+            shortcutCoordinatorProvider.overrideWithValue(spy),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async =>
+                  const RecoveryReport(unlinkedFiles: ['left-behind.m4a']),
+            ),
+          ],
+          child: const AttenlumeApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      fakeBridge.send(
+        ShortcutCommand.parse(Uri.parse('attenlume://record?source=tile'))!,
+      );
+      await tester.pumpAndSettle();
+      fakeBridge.send(
+        ShortcutCommand.parse(
+          Uri.parse('attenlume://record/stop?source=tile'),
+        )!,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('crash-recovery-ok')));
+      await tester.pumpAndSettle();
+      expect(spy.seen, [ShortcutAction.stopRecording]);
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
