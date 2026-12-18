@@ -788,6 +788,22 @@ void _longRecordingTests() {
       expect(cuts[1], inInclusiveRange(19 * 60 + 40, 19 * 60 + 40.5));
     });
 
+    test('a window read that ends early is refused, never a silent hole '
+        '(Codex round 4)', () {
+      final dir = Directory.systemTemp.createTempSync('attenlume_pcm_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/short.pcm')
+        ..writeAsBytesSync(List.filled(1000, 1));
+      final handle = file.openSync();
+      addTearDown(handle.closeSync);
+
+      expect(readPcm(handle, 0, 0, 500), hasLength(500));
+      expect(
+        () => readPcm(handle, 0, 0, 501),
+        throwsA(isA<AudioDecodingException>()),
+      );
+    });
+
     test('threads follow the processor: half the cores, 2 to 8', () {
       expect(whisperThreads(1), 2);
       expect(whisperThreads(8), 4);

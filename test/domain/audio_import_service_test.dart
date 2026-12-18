@@ -244,6 +244,7 @@ void main() {
       await release.future;
       return action();
     }
+
     final service = makeService(
       picker: _FakePicker(XFile(source.path)),
       inspector: _FakeInspector(),

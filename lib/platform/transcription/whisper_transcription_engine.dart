@@ -18,6 +18,10 @@ const Duration kMaxTranscriptionDuration = Duration(hours: 4);
 
 const int _sampleRate = 16000;
 
+/// Decoded audio may never hold more than [kMaxTranscriptionDuration],
+/// whatever padding allowance its declared duration gets.
+const int kMaxPcmBytes = 4 * 60 * 60 * _sampleRate * 2;
+
 /// Whisper is given at most about ten minutes at a time, so memory stays as
 /// bounded as in the pilot however long the recording is (P2-15).
 const int kWindowSamples = 10 * 60 * _sampleRate;
@@ -444,7 +448,11 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
             number(fmt, 12, 2) == 2 &&
             number(fmt, 14, 2) == 16;
       } else if (tag(chunk, 0) == 'data') {
-        if (!format || size == 0 || size.isOdd || size > maxBytes) {
+        if (!format ||
+            size == 0 ||
+            size.isOdd ||
+            size > maxBytes ||
+            size > kMaxPcmBytes) {
           throw const AudioDecodingException(
             'Decoded WAV must be mono 16kHz PCM16 within its duration.',
           );
@@ -460,17 +468,24 @@ class WhisperTranscriptionEngine implements TranscriptionEngine {
 }
 
 /// Reads [count] 16-bit samples from [start] of the PCM data at [dataOffset].
-Int16List _readPcm(
-  RandomAccessFile file,
-  int dataOffset,
-  int start,
-  int count,
-) {
+@visibleForTesting
+Int16List readPcm(RandomAccessFile file, int dataOffset, int start, int count) {
   file.setPositionSync(dataOffset + start * 2);
-  final bytes = file.readSync(count * 2);
-  // A fresh buffer from offset 0; WAV PCM is little-endian, as are Android,
-  // Windows and iOS devices.
-  return bytes.buffer.asInt16List(0, bytes.length ~/ 2);
+  // A read may return less than asked; read until the window is complete,
+  // and refuse a short file rather than leave a silent hole (Codex round 4).
+  final bytes = Uint8List(count * 2);
+  var filled = 0;
+  while (filled < bytes.length) {
+    final read = file.readIntoSync(bytes, filled);
+    if (read <= 0) {
+      throw const AudioDecodingException(
+        'Decoded audio ended before the expected length.',
+      );
+    }
+    filled += read;
+  }
+  // WAV PCM is little-endian, as are Android, Windows and iOS devices.
+  return bytes.buffer.asInt16List();
 }
 
 /// [planWindows] over the WAV at [path], in a worker isolate (P2-15).
@@ -483,7 +498,7 @@ Future<List<(int, int)>> _planWindowsOffThread(
   try {
     return planWindows(
       totalSamples,
-      (start, count) => _readPcm(file, dataOffset, start, count),
+      (start, count) => readPcm(file, dataOffset, start, count),
     );
   } finally {
     file.closeSync();
@@ -500,7 +515,7 @@ Future<Float32List> _windowSamplesOffThread(
 ) => Isolate.run(() {
   final file = File(path).openSync();
   try {
-    final pcm = _readPcm(file, dataOffset, start, end - start);
+    final pcm = readPcm(file, dataOffset, start, end - start);
     final samples = Float32List(pcm.length);
     for (var i = 0; i < pcm.length; i++) {
       samples[i] = pcm[i] / 32768;
