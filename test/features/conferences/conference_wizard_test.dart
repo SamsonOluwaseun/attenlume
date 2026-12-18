@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
 import 'package:attenlume/data/local_database/database_provider.dart';
@@ -358,6 +360,66 @@ void main() {
       expect(textDeleted, [session.id]);
     },
   );
+
+  testWidgets('P1-61 FR-CONF-08 the delete dialog says text goes too and '
+      'cannot be cancelled while deleting (Codex round 3)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    final gate = Completer<void>();
+    bool? result;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          activityTextCleanupProvider.overrideWithValue((id) => gate.future),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () async => result = await ConferenceDeleteDialog.show(
+                context,
+                conference: initial,
+              ),
+              child: const Text('Open Delete Dialog'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open Delete Dialog'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('conference-delete-text-note')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    // Deleting: Cancel is off and Back does not close the dialog.
+    final cancel = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'Cancel'),
+    );
+    expect(cancel.onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('Delete conference'), findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Delete conference'), findsNothing);
+    expect(result, isTrue);
+  });
 
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {
     Future<(String, String, String)> seed() async {

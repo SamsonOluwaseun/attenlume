@@ -8,7 +8,7 @@ import '../storage_manager/storage_manager_providers.dart';
 
 /// Confirmation dialog showing what will be removed when deleting a conference
 /// (FR-CONF-08, PRODUCT_SPEC 4.3).
-class ConferenceDeleteDialog extends ConsumerWidget {
+class ConferenceDeleteDialog extends ConsumerStatefulWidget {
   const ConferenceDeleteDialog({super.key, required this.conference});
 
   final Conference conference;
@@ -25,12 +25,54 @@ class ConferenceDeleteDialog extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final repo = ref.watch(conferenceRepositoryProvider);
+  ConsumerState<ConferenceDeleteDialog> createState() =>
+      _ConferenceDeleteDialogState();
+}
+
+class _ConferenceDeleteDialogState
+    extends ConsumerState<ConferenceDeleteDialog> {
+  late final Future<ConferenceDeletionSummary> _summary;
+
+  /// True once Delete is pressed: the conference is being deleted, so the
+  /// dialog cannot be cancelled or dismissed until it finishes [P1-61].
+  bool _deleting = false;
+
+  Conference get conference => widget.conference;
+
+  @override
+  void initState() {
+    super.initState();
+    _summary = ref
+        .read(conferenceRepositoryProvider)
+        .deletionSummary(conference.id);
+  }
+
+  Future<void> _delete() async {
+    setState(() => _deleting = true);
+    final repo = ref.read(conferenceRepositoryProvider);
+    final activities = ref.read(activityRepositoryProvider);
+    final cleanup = ref.read(activityTextCleanupProvider);
+    final navigator = Navigator.of(context);
+    final sessions = await activities.listForConference(conference.id);
+    await repo.delete(conference.id);
+    // The sessions' transcripts and summaries go with them [P1-61]; a
+    // failure here never undoes the deletion.
+    for (final session in sessions) {
+      try {
+        await cleanup(session.id);
+      } on Object {
+        // Text left behind cannot be reached from the app.
+      }
+    }
+    if (mounted) navigator.pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return FutureBuilder<ConferenceDeletionSummary>(
-      future: repo.deletionSummary(conference.id),
+      future: _summary,
       builder: (context, snapshot) {
         final summary = snapshot.data;
         final audioMb = summary == null
@@ -40,96 +82,89 @@ class ConferenceDeleteDialog extends ConsumerWidget {
             ? 0.0
             : (summary.photoBytes / (1024 * 1024));
 
-        return AlertDialog(
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(
-              Radius.circular(TokenRadius.radiusMd),
-            ),
-          ),
-          title: Text(
-            'Delete ${conference.name}?',
-            style: theme.textTheme.titleLarge,
-          ),
-          content: snapshot.connectionState == ConnectionState.waiting
-              ? const SizedBox(
-                  height: 100,
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'This will permanently delete this conference and its records from the database:',
-                      style: theme.textTheme.bodyMedium,
-                    ),
-                    const SizedBox(height: TokenSpace.space3),
-                    _itemRow(
-                      context,
-                      'Activities',
-                      '${summary?.activities ?? 0}',
-                    ),
-                    _itemRow(
-                      context,
-                      'Recording segments',
-                      '${summary?.segments ?? 0} (${audioMb.toStringAsFixed(1)} MB)',
-                    ),
-                    _itemRow(
-                      context,
-                      'Photos',
-                      '${summary?.photos ?? 0} (${photoMb.toStringAsFixed(1)} MB)',
-                    ),
-                    _itemRow(
-                      context,
-                      'Bookmarks',
-                      '${summary?.bookmarks ?? 0}',
-                    ),
-                    const SizedBox(height: TokenSpace.space3),
-                    Text(
-                      'This action cannot be undone. Source recordings and photos on disk are not removed automatically.',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: theme.colorScheme.error,
-                foregroundColor: theme.colorScheme.onError,
+        return PopScope(
+          canPop: !_deleting,
+          child: AlertDialog(
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(
+                Radius.circular(TokenRadius.radiusMd),
               ),
-              onPressed: snapshot.connectionState == ConnectionState.waiting
-                  ? null
-                  : () async {
-                      // Read before any wait, so the clean-up still runs if
-                      // the dialog is dismissed meanwhile.
-                      final activities = ref.read(activityRepositoryProvider);
-                      final cleanup = ref.read(activityTextCleanupProvider);
-                      final sessions = await activities.listForConference(
-                        conference.id,
-                      );
-                      await repo.delete(conference.id);
-                      // The sessions' transcripts and summaries go with them
-                      // [P1-61]; a failure here never undoes the deletion.
-                      for (final session in sessions) {
-                        try {
-                          await cleanup(session.id);
-                        } on Object {
-                          // Text left behind cannot be reached from the app.
-                        }
-                      }
-                      if (context.mounted) {
-                        Navigator.of(context).pop(true);
-                      }
-                    },
-              child: const Text('Delete conference'),
             ),
-          ],
+            title: Text(
+              'Delete ${conference.name}?',
+              style: theme.textTheme.titleLarge,
+            ),
+            content: snapshot.connectionState == ConnectionState.waiting
+                ? const SizedBox(
+                    height: 100,
+                    child: Center(child: CircularProgressIndicator()),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'This will permanently delete this conference and its records from the database:',
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: TokenSpace.space3),
+                      _itemRow(
+                        context,
+                        'Activities',
+                        '${summary?.activities ?? 0}',
+                      ),
+                      _itemRow(
+                        context,
+                        'Recording segments',
+                        '${summary?.segments ?? 0} (${audioMb.toStringAsFixed(1)} MB)',
+                      ),
+                      _itemRow(
+                        context,
+                        'Photos',
+                        '${summary?.photos ?? 0} (${photoMb.toStringAsFixed(1)} MB)',
+                      ),
+                      _itemRow(
+                        context,
+                        'Bookmarks',
+                        '${summary?.bookmarks ?? 0}',
+                      ),
+                      const SizedBox(height: TokenSpace.space3),
+                      Text(
+                        'Transcripts and AI summaries of these activities are '
+                        'deleted too.',
+                        key: const Key('conference-delete-text-note'),
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                      const SizedBox(height: TokenSpace.space2),
+                      Text(
+                        'This action cannot be undone. Source recordings and photos on disk are not removed automatically.',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+            actions: [
+              TextButton(
+                onPressed: _deleting
+                    ? null
+                    : () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.colorScheme.error,
+                  foregroundColor: theme.colorScheme.onError,
+                ),
+                onPressed:
+                    snapshot.connectionState == ConnectionState.waiting ||
+                        _deleting
+                    ? null
+                    : _delete,
+                child: const Text('Delete conference'),
+              ),
+            ],
+          ),
         );
       },
     );
