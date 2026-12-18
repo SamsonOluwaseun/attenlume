@@ -543,6 +543,46 @@ void main() {
     expect(result, isTrue);
   });
 
+  testWidgets('P1-61 FR-CONF-08 Back after text was left behind still '
+      'reports the deletion (Codex round 5)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
+    bool? result;
+    await openDialog(
+      tester,
+      [
+        activityTextCleanupProvider.overrideWithValue(
+          (id) async => throw const FileSystemException('denied'),
+        ),
+      ],
+      (context) async {
+        result = await ConferenceDeleteDialog.show(
+          context,
+          conference: initial,
+        );
+      },
+    );
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const Key('conference-delete-incomplete')),
+      findsOneWidget,
+    );
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('conference-delete-incomplete')), findsNothing);
+    expect(result, isTrue);
+  });
+
   group('FR-QUAL-03 bulk change confirmation [P1-09]', () {
     Future<(String, String, String)> seed() async {
       final conf = await repo.create(

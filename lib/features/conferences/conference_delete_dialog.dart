@@ -116,7 +116,14 @@ class _ConferenceDeleteDialogState
             : (summary.photoBytes / (1024 * 1024));
 
         return PopScope(
-          canPop: !_deleting,
+          // After the conference is deleted, every way out (Back, a tap
+          // outside) must report the deletion, like Close [P1-61].
+          canPop: !_deleting && _textLeftBehind == null,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop && _textLeftBehind != null) {
+              Navigator.of(context).pop(true);
+            }
+          },
           child: AlertDialog(
             shape: const RoundedRectangleBorder(
               borderRadius: BorderRadius.all(
