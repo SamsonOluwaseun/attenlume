@@ -80,7 +80,12 @@ class ConferenceDeleteDialog extends ConsumerStatefulWidget {
 
 class _ConferenceDeleteDialogState
     extends ConsumerState<ConferenceDeleteDialog> {
-  late final Future<ConferenceDeletionSummary> _summary;
+  late Future<ConferenceDeletionSummary> _summary;
+
+  /// The activities the shown counts describe. Delete goes ahead only if the
+  /// conference still has exactly these, so nothing the user did not see is
+  /// deleted [P1-61].
+  late Future<Set<String>> _confirmedIds;
 
   /// True once Delete is pressed: the conference is being deleted, so the
   /// dialog cannot be cancelled or dismissed until it finishes [P1-61].
@@ -95,10 +100,23 @@ class _ConferenceDeleteDialogState
   @override
   void initState() {
     super.initState();
+    _load();
+  }
+
+  void _load() {
     _summary = ref
         .read(conferenceRepositoryProvider)
         .deletionSummary(conference.id);
+    _confirmedIds = _sessionIds();
   }
+
+  Future<Set<String>> _sessionIds() async => {
+    for (final s
+        in await ref
+            .read(activityRepositoryProvider)
+            .listForConference(conference.id))
+      s.id,
+  };
 
   Future<void> _delete() async {
     final deletions = ref.read(conferenceDeletionsProvider)..begin();
@@ -135,28 +153,21 @@ class _ConferenceDeleteDialogState
         'delete the conference.';
     final touched = <String>{};
     var textRemoved = 0;
+    var changed = false;
     String? error;
     try {
-      var deleted = false;
-      // An activity added while the text is removed (a shortcut) is cleaned
-      // too; the records go only when the list is unchanged.
-      for (
-        var attempt = 0;
-        attempt < 3 && !deleted && error == null;
-        attempt++
-      ) {
-        final ids = {
-          for (final s in await activities.listForConference(conference.id))
-            s.id,
-        };
-        if (recordingIn(ids)) {
-          error = recordingMessage;
-          break;
-        }
-        final fresh = ids.difference(touched).toList();
-        touched.addAll(fresh);
-        final failed = await cleanup.remove(fresh);
-        textRemoved += fresh.length - failed.length;
+      final confirmed = await _confirmedIds;
+      final ids = {
+        for (final s in await activities.listForConference(conference.id)) s.id,
+      };
+      if (!_same(ids, confirmed)) {
+        changed = true;
+      } else if (recordingIn(ids)) {
+        error = recordingMessage;
+      } else {
+        touched.addAll(ids);
+        final failed = await cleanup.remove(ids.toList());
+        textRemoved = ids.length - failed.length;
         if (failed.isNotEmpty) {
           error =
               'Transcripts or AI summaries of ${_activities(failed.length)} '
@@ -164,23 +175,24 @@ class _ConferenceDeleteDialogState
               'Some of their text may already be gone'
               '${textRemoved == 0 ? '' : ', and the text of the other ${_activities(textRemoved)} was removed'}. '
               'Try again, or cancel.';
-          break;
-        }
-        // A recording may have started on one of these sessions while the
-        // text was removed; check again just before the records go.
-        if (recordingIn(ids)) {
+        } else if (recordingIn(ids)) {
+          // A recording may have started on one of these sessions while the
+          // text was removed; check again just before the records go.
           error = recordingMessage;
-          break;
+        } else if (!await repo.deleteIfSessions(conference.id, ids)) {
+          // An activity was added meanwhile (a shortcut); it is not deleted
+          // unseen.
+          changed = true;
         }
-        deleted = await repo.deleteIfSessions(conference.id, ids);
-      }
-      if (!deleted && error == null) {
-        error =
-            'Activities were being added to this conference, so it was not '
-            'deleted. Try again, or cancel.';
       }
     } on Object {
       error = 'The conference could not be deleted.';
+    }
+    if (changed) {
+      error =
+          'Activities were added to this conference while this was open, so '
+          'it was not deleted. Check the counts, then press Delete again.';
+      if (mounted) setState(_load);
     }
     if (error != null) {
       // ADR-086: the text goes before the records, so some may already be
@@ -190,7 +202,9 @@ class _ConferenceDeleteDialogState
             '$error The transcripts and AI summaries of '
             '${_activities(textRemoved)} were already removed.';
       }
-      if (!error.contains('Try again')) error = '$error Try again, or cancel.';
+      if (!error.contains('Try again') && !error.contains('Delete again')) {
+        error = '$error Try again, or cancel.';
+      }
       try {
         await cleanup.allowSaves(touched.toList());
       } on Object {
@@ -206,6 +220,9 @@ class _ConferenceDeleteDialogState
     }
     if (mounted) _close(navigator, route);
   }
+
+  static bool _same(Set<String> a, Set<String> b) =>
+      a.length == b.length && a.containsAll(b);
 
   static String _activities(int n) => n == 1 ? '1 activity' : '$n activities';
 

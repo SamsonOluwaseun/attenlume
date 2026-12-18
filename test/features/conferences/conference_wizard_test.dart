@@ -730,8 +730,9 @@ void main() {
     expect(find.text('Open conference', skipOffstage: false), findsOneWidget);
   });
 
-  testWidgets('P1-61 FR-CONF-08 an activity added while the text is removed '
-      'is cleaned too before the records go (Codex round 13)', (tester) async {
+  testWidgets('P1-61 FR-CONF-08 an activity added during the delete is not '
+      'deleted unseen: the counts refresh and Delete is pressed again '
+      '(Codex rounds 13 and 17)', (tester) async {
     final initial = await repo.create(
       name: 'Samlytics Conference 2026',
       timezone: 'Europe/London',
@@ -761,12 +762,47 @@ void main() {
         );
       },
     );
+    expect(find.text('1'), findsOneWidget); // Activities count
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(await repo.get(initial.id), isNotNull);
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('conference-delete-error')))
+          .data,
+      contains('press Delete again'),
+    );
+    expect(find.text('2'), findsOneWidget); // refreshed count
+    expect(result, isNull);
 
     await tester.tap(find.text('Delete conference'));
     await tester.pumpAndSettle();
     expect(result, isTrue);
-    expect(cleanup.removed, [first.id, added]);
+    expect(cleanup.removed, [first.id, first.id, added]);
     expect(await repo.get(initial.id), isNull);
+  });
+
+  testWidgets('P1-61 FR-CONF-08 an activity added while the dialog is open is '
+      'not deleted unseen (Codex round 17)', (tester) async {
+    final initial = await repo.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    );
+    final acts = ActivityRepository(db);
+    final typeId = (await acts.types()).first.id;
+    await acts.create(conferenceId: initial.id, typeId: typeId);
+    final cleanup = _FakeCleanup();
+    await openDialog(tester, [
+      activityTextCleanupProvider.overrideWithValue(cleanup),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+    await acts.create(conferenceId: initial.id, typeId: typeId);
+
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(cleanup.removed, isEmpty);
+    expect(await repo.get(initial.id), isNotNull);
+    expect(find.text('2'), findsOneWidget);
   });
 
   testWidgets('P1-61 FR-CONF-08 a conference with a recording running is not '
