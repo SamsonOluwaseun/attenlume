@@ -507,7 +507,13 @@ void main() {
 
     await tester.tap(find.text('Delete conference'));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('conference-delete-error')), findsOneWidget);
+    // ADR-086: the text went first, and the message says so.
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('conference-delete-error')))
+          .data,
+      contains('transcripts and AI summaries of its 1 activity were removed'),
+    );
     expect(
       tester
           .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))

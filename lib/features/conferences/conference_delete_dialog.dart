@@ -84,20 +84,29 @@ class _ConferenceDeleteDialogState
     // deleted again, so no text is left that nothing points to.
     List<String> sessionIds = const [];
     String? error;
+    var textRemoved = 0;
     try {
       final sessions = await activities.listForConference(conference.id);
       sessionIds = [for (final s in sessions) s.id];
       final failed = await cleanup.remove(sessionIds);
+      textRemoved = sessionIds.length - failed.length;
       if (failed.isNotEmpty) {
         error =
             'Transcripts or AI summaries of ${_activities(failed.length)} '
-            'could not be removed, so the conference was not deleted. '
-            'Try again, or cancel.';
+            'could not be removed, so the conference was not deleted.'
+            '${textRemoved > 0 ? ' The text of the other ${_activities(textRemoved)} was removed.' : ''}'
+            ' Try again, or cancel.';
       } else {
         await repo.delete(conference.id);
       }
     } on Object {
-      error = 'The conference could not be deleted. Try again, or cancel.';
+      // ADR-086: the text goes before the records, so it may already be
+      // gone; say so rather than imply nothing changed.
+      error = textRemoved > 0
+          ? 'The conference could not be deleted, but the transcripts and AI '
+                'summaries of its ${_activities(textRemoved)} were removed. '
+                'Try again, or cancel.'
+          : 'The conference could not be deleted. Try again, or cancel.';
     }
     if (error != null) {
       try {
