@@ -83,11 +83,19 @@ class SummaryStore {
       _deleted.add(_key(file));
       await _checkDirectory();
       final type = await FileSystemEntity.type(file.path, followLinks: false);
-      if (type == FileSystemEntityType.notFound) return;
-      if (type != FileSystemEntityType.file) {
+      if (type != FileSystemEntityType.notFound &&
+          type != FileSystemEntityType.file) {
         throw const FileSystemException('Saved summary must be a regular file');
       }
-      await file.delete();
+      if (type == FileSystemEntityType.file) await file.delete();
+      // A save cut short (the app closed before the rename) leaves a full
+      // copy in a temporary file; it goes too [P1-61].
+      if (!await _directory.exists()) return;
+      final prefix = '${validateTranscriptId(activityId)}.json.tmp-';
+      await for (final entry in _directory.list(followLinks: false)) {
+        final name = entry.uri.pathSegments.lastWhere((p) => p.isNotEmpty);
+        if (entry is File && name.startsWith(prefix)) await entry.delete();
+      }
     });
   }
 

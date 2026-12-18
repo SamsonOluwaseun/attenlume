@@ -76,4 +76,20 @@ void main() {
     );
     expect(target.existsSync(), isTrue);
   });
+
+  test('P1-61 delete also removes a copy left by a save cut short '
+      '(Codex round 10)', () async {
+    await store.save(_summary('activity-2'));
+    final folder = '${root.path}/summaries-v1';
+    final left = File('$folder/activity-1.json.tmp-123-4')
+      ..writeAsStringSync('{"summary":"private"}');
+    final otherLeft = File('$folder/activity-2.json.tmp-123-5')
+      ..writeAsStringSync('{}');
+
+    await store.delete('activity-1');
+
+    expect(left.existsSync(), isFalse);
+    expect(otherLeft.existsSync(), isTrue);
+    expect(await store.load('activity-2'), isNotNull);
+  });
 }
