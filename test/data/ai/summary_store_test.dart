@@ -92,4 +92,26 @@ void main() {
     expect(otherLeft.existsSync(), isTrue);
     expect(await store.load('activity-2'), isNotNull);
   });
+
+  test('P1-61 deleteAll removes a batch with its leftover copies in one go; '
+      'allowSaves lets a kept session save again (Codex round 11)', () async {
+    for (final id in ['a-1', 'a-2', 'a-3']) {
+      await store.save(_summary(id));
+    }
+    final folder = '${root.path}/summaries-v1';
+    final leftover = File('$folder/a-2.json.tmp-9-9')..writeAsStringSync('x');
+
+    final failed = await store.deleteAll(['a-1', 'a-2']);
+
+    expect(failed, isEmpty);
+    expect(await store.load('a-1'), isNull);
+    expect(await store.load('a-2'), isNull);
+    expect(leftover.existsSync(), isFalse);
+    expect(await store.load('a-3'), isNotNull);
+
+    store.allowSaves(['a-1']);
+    await store.save(_summary('a-1'));
+    expect(await store.load('a-1'), isNotNull);
+    await expectLater(store.save(_summary('a-2')), throwsA(isA<StateError>()));
+  });
 }

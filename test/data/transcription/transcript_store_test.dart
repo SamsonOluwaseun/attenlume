@@ -313,4 +313,12 @@ void main() {
         .writeAsStringSync(jsonEncode(other('gone-0').toJson()));
     expect(await store.listDocuments(activityId: 'gone-0'), isEmpty);
   });
+
+  test('P1-61 allowSaves lets a session whose deletion did not go ahead save '
+      'again', () async {
+    await store.deleteActivity('activity-1');
+    store.allowSaves('activity-1');
+    await store.saveOriginal(sampleDocument());
+    expect((await store.listDocuments(activityId: 'activity-1')), hasLength(1));
+  });
 }

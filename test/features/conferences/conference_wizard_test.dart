@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
@@ -43,6 +42,25 @@ class _FailingDeleteRepository extends ConferenceRepository {
     if (fail) throw StateError('disk full');
     return super.delete(id);
   }
+}
+
+class _FakeCleanup extends ActivityTextCleanup {
+  _FakeCleanup({this.onRemove})
+    : super(() async => throw StateError('No real folder in tests'));
+
+  final Future<Set<String>> Function(List<String> ids)? onRemove;
+  final removed = <String>[];
+  final allowed = <String>[];
+
+  @override
+  Future<Set<String>> remove(List<String> activityIds) async {
+    removed.addAll(activityIds);
+    return onRemove == null ? <String>{} : onRemove!(activityIds);
+  }
+
+  @override
+  Future<void> allowSaves(List<String> activityIds) async =>
+      allowed.addAll(activityIds);
 }
 
 void main() {
@@ -331,15 +349,13 @@ void main() {
         conferenceId: initial.id,
         typeId: (await acts.types()).first.id,
       );
-      final textDeleted = <String>[];
+      final cleanup = _FakeCleanup();
 
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
             appDatabaseProvider.overrideWithValue(db),
-            activityTextCleanupProvider.overrideWithValue(
-              (id) async => textDeleted.add(id),
-            ),
+            activityTextCleanupProvider.overrideWithValue(cleanup),
           ],
           child: MaterialApp(
             theme: AppTheme.light(),
@@ -372,7 +388,7 @@ void main() {
       final conf = await repo.get(initial.id);
       expect(conf, isNull);
       // P1-61: its sessions' transcripts and summaries are removed too.
-      expect(textDeleted, [session.id]);
+      expect(cleanup.removed, [session.id]);
     },
   );
 
@@ -394,7 +410,9 @@ void main() {
       ProviderScope(
         overrides: [
           appDatabaseProvider.overrideWithValue(db),
-          activityTextCleanupProvider.overrideWithValue((id) => gate.future),
+          activityTextCleanupProvider.overrideWithValue(
+            _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
+          ),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -465,13 +483,19 @@ void main() {
       name: 'Samlytics Conference 2026',
       timezone: 'Europe/London',
     );
+    final acts = ActivityRepository(db);
+    final session = await acts.create(
+      conferenceId: initial.id,
+      typeId: (await acts.types()).first.id,
+    );
     final failing = _FailingDeleteRepository(db);
+    final cleanup = _FakeCleanup();
     bool? result;
     await openDialog(
       tester,
       [
         conferenceRepositoryProvider.overrideWithValue(failing),
-        activityTextCleanupProvider.overrideWithValue((id) async {}),
+        activityTextCleanupProvider.overrideWithValue(cleanup),
       ],
       (context) async {
         result = await ConferenceDeleteDialog.show(
@@ -491,6 +515,9 @@ void main() {
       isNotNull,
     );
     expect(await repo.get(initial.id), isNotNull);
+    // Its sessions may save text again.
+    expect(cleanup.removed, [session.id]);
+    expect(cleanup.allowed, [session.id]);
 
     failing.fail = false;
     await tester.tap(find.text('Delete conference'));
@@ -500,24 +527,29 @@ void main() {
     expect(await repo.get(initial.id), isNull);
   });
 
-  testWidgets('P1-61 FR-CONF-08 text that could not be removed is reported, '
-      'the deletion stands (Codex round 4)', (tester) async {
+  testWidgets('P1-61 FR-CONF-08 text is removed before the records; if it '
+      'cannot be, the conference is kept and can be deleted again '
+      '(Codex rounds 4, 9 and 11)', (tester) async {
     final initial = await repo.create(
       name: 'Samlytics Conference 2026',
       timezone: 'Europe/London',
     );
     final acts = ActivityRepository(db);
     final typeId = (await acts.types()).first.id;
-    await acts.create(conferenceId: initial.id, typeId: typeId);
-    await acts.create(conferenceId: initial.id, typeId: typeId);
+    final a = await acts.create(conferenceId: initial.id, typeId: typeId);
+    final b = await acts.create(conferenceId: initial.id, typeId: typeId);
+    var failing = true;
+    final recordsWhenRemoving = <bool>[];
+    final cleanup = _FakeCleanup(
+      onRemove: (ids) async {
+        recordsWhenRemoving.add(await repo.get(initial.id) != null);
+        return failing ? ids.toSet() : <String>{};
+      },
+    );
     bool? result;
     await openDialog(
       tester,
-      [
-        activityTextCleanupProvider.overrideWithValue(
-          (id) async => throw const FileSystemException('denied'),
-        ),
-      ],
+      [activityTextCleanupProvider.overrideWithValue(cleanup)],
       (context) async {
         result = await ConferenceDeleteDialog.show(
           context,
@@ -526,61 +558,26 @@ void main() {
       },
     );
 
+    await tester.tap(find.text('Delete conference'));
+    await tester.pumpAndSettle();
+    expect(await repo.get(initial.id), isNotNull);
+    final error = find.byKey(const Key('conference-delete-error'));
+    expect(tester.widget<Text>(error).data, contains('2 activities'));
+    expect(cleanup.allowed, unorderedEquals([a.id, b.id]));
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+          .onPressed,
+      isNotNull,
+    );
+
+    failing = false;
     await tester.tap(find.text('Delete conference'));
     await tester.pumpAndSettle();
     expect(await repo.get(initial.id), isNull);
-    final note = find.byKey(const Key('conference-delete-incomplete'));
-    expect(note, findsOneWidget);
-    expect(
-      tester.widget<Text>(note).data,
-      contains('2 activities could not be removed'),
-    );
-    expect(find.text('Cancel'), findsNothing);
-
-    await tester.tap(find.text('Close'));
-    await tester.pumpAndSettle();
-    expect(note, findsNothing);
     expect(result, isTrue);
-  });
-
-  testWidgets('P1-61 FR-CONF-08 Back after text was left behind still '
-      'reports the deletion (Codex round 5)', (tester) async {
-    final initial = await repo.create(
-      name: 'Samlytics Conference 2026',
-      timezone: 'Europe/London',
-    );
-    final acts = ActivityRepository(db);
-    await acts.create(
-      conferenceId: initial.id,
-      typeId: (await acts.types()).first.id,
-    );
-    bool? result;
-    await openDialog(
-      tester,
-      [
-        activityTextCleanupProvider.overrideWithValue(
-          (id) async => throw const FileSystemException('denied'),
-        ),
-      ],
-      (context) async {
-        result = await ConferenceDeleteDialog.show(
-          context,
-          conference: initial,
-        );
-      },
-    );
-
-    await tester.tap(find.text('Delete conference'));
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const Key('conference-delete-incomplete')),
-      findsOneWidget,
-    );
-
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
-    expect(find.byKey(const Key('conference-delete-incomplete')), findsNothing);
-    expect(result, isTrue);
+    // Both times the records were still there while the text was removed.
+    expect(recordsWhenRemoving, [true, true]);
   });
 
   testWidgets('P1-61 FR-CONF-08 a screen opened during the delete stays open '
@@ -600,7 +597,11 @@ void main() {
     bool? result;
     await openDialog(
       tester,
-      [activityTextCleanupProvider.overrideWithValue((id) => gate.future)],
+      [
+        activityTextCleanupProvider.overrideWithValue(
+          _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
+        ),
+      ],
       (context) async {
         result = await ConferenceDeleteDialog.show(
           context,
@@ -649,7 +650,9 @@ void main() {
           deviceTimezoneServiceProvider.overrideWithValue(
             const _FakeDeviceTimezoneService(),
           ),
-          activityTextCleanupProvider.overrideWithValue((id) => gate.future),
+          activityTextCleanupProvider.overrideWithValue(
+            _FakeCleanup(onRemove: (_) => gate.future.then((_) => {})),
+          ),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),

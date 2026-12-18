@@ -19,31 +19,48 @@ final storageTempRootProvider = Provider<Future<Directory> Function()>(
   (ref) => getTemporaryDirectory,
 );
 
-/// Removes a deleted session's transcripts and summary when its conference
-/// is deleted [P1-61]. Both are tried; the first failure is rethrown after.
-/// Not used by Delete local copies: summaries and later corrections are not
-/// in the verified export it relies on, so that text is kept. Tests
-/// override it.
-final activityTextCleanupProvider =
-    Provider<Future<void> Function(String activityId)>(
-      (ref) => (activityId) async {
-        final root = await appDataDirectory();
-        Object? failure;
-        StackTrace? trace;
-        for (final remove in [
-          () => TranscriptStore(root).deleteActivity(activityId),
-          () => SummaryStore(root).delete(activityId),
-        ]) {
-          try {
-            await remove();
-          } on Object catch (error, stack) {
-            failure ??= error;
-            trace ??= stack;
-          }
-        }
-        if (failure != null) Error.throwWithStackTrace(failure, trace!);
-      },
-    );
+/// Removes the transcripts and summaries of sessions whose conference is
+/// being deleted [P1-61]. The conference delete runs this first and deletes
+/// the database records only when it fully succeeds, so text is never left
+/// on the device with nothing pointing to it.
+class ActivityTextCleanup {
+  ActivityTextCleanup(this._root);
+
+  final Future<Directory> Function() _root;
+
+  /// Returns the sessions whose text could not all be removed. Later saves
+  /// for every listed session are refused until [allowSaves].
+  Future<Set<String>> remove(List<String> activityIds) async {
+    final root = await _root();
+    final failed = <String>{};
+    final transcripts = TranscriptStore(root);
+    for (final id in activityIds) {
+      try {
+        await transcripts.deleteActivity(id);
+      } on Object {
+        failed.add(id);
+      }
+    }
+    failed.addAll((await SummaryStore(root).deleteAll(activityIds)).keys);
+    return failed;
+  }
+
+  /// The deletion did not go ahead: these sessions may save text again.
+  Future<void> allowSaves(List<String> activityIds) async {
+    final root = await _root();
+    for (final id in activityIds) {
+      TranscriptStore(root).allowSaves(id);
+    }
+    SummaryStore(root).allowSaves(activityIds);
+  }
+}
+
+/// [ActivityTextCleanup] on the app data folder. Not used by Delete local
+/// copies: summaries and later corrections are not in the verified export it
+/// relies on, so that text is kept. Tests override it.
+final activityTextCleanupProvider = Provider<ActivityTextCleanup>(
+  (ref) => ActivityTextCleanup(appDataDirectory),
+);
 
 /// [StorageManagerService] (FR-STO-05, FR-STO-06) [P1-20].
 final storageManagerServiceProvider = Provider<StorageManagerService>((ref) {

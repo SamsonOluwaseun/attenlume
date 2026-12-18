@@ -345,7 +345,8 @@ class TranscriptStore {
   /// [P1-61]. Waits for a write in progress for the session. A missing folder
   /// is not an error; a link or file in its place is refused, never
   /// followed. Any later write for the session (a transcription still
-  /// running, for example) is refused, so the text cannot come back.
+  /// running, for example) is refused until [allowSaves], so the text cannot
+  /// come back.
   Future<void> deleteActivity(String activityId) async {
     validateTranscriptId(activityId);
     final folder = Directory.fromUri(_directory.uri.resolve('$activityId/'));
@@ -365,6 +366,11 @@ class TranscriptStore {
       await folder.delete(recursive: true);
     });
   }
+
+  /// Saves for this session are allowed again: its deletion did not go
+  /// ahead [P1-61].
+  void allowSaves(String activityId) =>
+      _deleted.remove(_folderKey(_file(activityId, 'scan')));
 
   String _originalKey(TranscriptDocument document) => jsonEncode({
     'spans': document.machineSpans.map((span) => span.toJson()).toList(),

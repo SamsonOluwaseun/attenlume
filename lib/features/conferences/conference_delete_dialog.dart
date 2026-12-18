@@ -59,11 +59,6 @@ class _ConferenceDeleteDialogState
   /// user can try again or cancel.
   String? _error;
 
-  /// Activities whose transcripts or summaries could not be removed after the
-  /// conference itself was deleted. Non-null once that happened: the dialog
-  /// then offers only Close.
-  int? _textLeftBehind;
-
   Conference get conference => widget.conference;
 
   @override
@@ -84,40 +79,44 @@ class _ConferenceDeleteDialogState
     final cleanup = ref.read(activityTextCleanupProvider);
     final navigator = Navigator.of(context);
     final route = ModalRoute.of(context)!;
-    final List<String> sessionIds;
+    // Text first, records last [P1-61]: if anything stops part way (an
+    // error, or the app closing), the conference is still listed and can be
+    // deleted again, so no text is left that nothing points to.
+    List<String> sessionIds = const [];
+    String? error;
     try {
       final sessions = await activities.listForConference(conference.id);
       sessionIds = [for (final s in sessions) s.id];
-      await repo.delete(conference.id);
+      final failed = await cleanup.remove(sessionIds);
+      if (failed.isNotEmpty) {
+        error =
+            'Transcripts or AI summaries of ${_activities(failed.length)} '
+            'could not be removed, so the conference was not deleted. '
+            'Try again, or cancel.';
+      } else {
+        await repo.delete(conference.id);
+      }
     } on Object {
+      error = 'The conference could not be deleted. Try again, or cancel.';
+    }
+    if (error != null) {
+      try {
+        await cleanup.allowSaves(sessionIds);
+      } on Object {
+        // Saves stay refused until the app restarts; nothing is lost.
+      }
       if (mounted) {
         setState(() {
           _deleting = false;
-          _error = 'The conference could not be deleted. Try again, or cancel.';
+          _error = error;
         });
       }
       return;
     }
-    // The sessions' transcripts and summaries go with them [P1-61]; a
-    // failure here never undoes the deletion, but the user is told.
-    var failed = 0;
-    for (final id in sessionIds) {
-      try {
-        await cleanup(id);
-      } on Object {
-        failed++;
-      }
-    }
-    if (!mounted) return;
-    if (failed == 0) {
-      _close(navigator, route);
-      return;
-    }
-    setState(() {
-      _deleting = false;
-      _textLeftBehind = failed;
-    });
+    if (mounted) _close(navigator, route);
   }
+
+  static String _activities(int n) => n == 1 ? '1 activity' : '$n activities';
 
   /// Closes this dialog with "deleted", even if another screen (a shortcut
   /// opening the recorder, say) came on top while it worked [P1-61].
@@ -145,14 +144,7 @@ class _ConferenceDeleteDialogState
             : (summary.photoBytes / (1024 * 1024));
 
         return PopScope(
-          // After the conference is deleted, every way out (Back, a tap
-          // outside) must report the deletion, like Close [P1-61].
-          canPop: !_deleting && _textLeftBehind == null,
-          onPopInvokedWithResult: (didPop, _) {
-            if (!didPop && _textLeftBehind != null) {
-              Navigator.of(context).pop(true);
-            }
-          },
+          canPop: !_deleting,
           child: AlertDialog(
             scrollable: true,
             shape: const RoundedRectangleBorder(
@@ -164,15 +156,7 @@ class _ConferenceDeleteDialogState
               'Delete ${conference.name}?',
               style: theme.textTheme.titleLarge,
             ),
-            content: _textLeftBehind != null
-                ? Text(
-                    'The conference was deleted, but the transcripts or AI '
-                    'summaries of ${_textLeftBehind == 1 ? '1 activity' : '$_textLeftBehind activities'} '
-                    'could not be removed and may remain on this device.',
-                    key: const Key('conference-delete-incomplete'),
-                    style: theme.textTheme.bodyMedium,
-                  )
-                : snapshot.connectionState == ConnectionState.waiting
+            content: snapshot.connectionState == ConnectionState.waiting
                 ? const SizedBox(
                     height: 100,
                     child: Center(child: CircularProgressIndicator()),
@@ -232,36 +216,26 @@ class _ConferenceDeleteDialogState
                       ],
                     ],
                   ),
-            actions: _textLeftBehind != null
-                ? [
-                    FilledButton(
-                      onPressed: () => _close(
-                        Navigator.of(context),
-                        ModalRoute.of(context)!,
-                      ),
-                      child: const Text('Close'),
-                    ),
-                  ]
-                : [
-                    TextButton(
-                      onPressed: _deleting
-                          ? null
-                          : () => Navigator.of(context).pop(false),
-                      child: const Text('Cancel'),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: theme.colorScheme.error,
-                        foregroundColor: theme.colorScheme.onError,
-                      ),
-                      onPressed:
-                          snapshot.connectionState == ConnectionState.waiting ||
-                              _deleting
-                          ? null
-                          : _delete,
-                      child: const Text('Delete conference'),
-                    ),
-                  ],
+            actions: [
+              TextButton(
+                onPressed: _deleting
+                    ? null
+                    : () => Navigator.of(context).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: theme.colorScheme.error,
+                  foregroundColor: theme.colorScheme.onError,
+                ),
+                onPressed:
+                    snapshot.connectionState == ConnectionState.waiting ||
+                        _deleting
+                    ? null
+                    : _delete,
+                child: const Text('Delete conference'),
+              ),
+            ],
           ),
         );
       },

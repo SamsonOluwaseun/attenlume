@@ -74,29 +74,77 @@ class SummaryStore {
     });
   }
 
-  /// Removes the summary of a deleted session [P1-61]. Folders that are links
-  /// or files are refused, never followed, as when saving. Any later save for
-  /// the session is refused.
+  /// Removes the summary of a deleted session [P1-61]. See [deleteAll].
   Future<void> delete(String activityId) async {
-    final file = _file(activityId);
-    await _locked(file, () async {
-      _deleted.add(_key(file));
-      await _checkDirectory();
-      final type = await FileSystemEntity.type(file.path, followLinks: false);
-      if (type != FileSystemEntityType.notFound &&
-          type != FileSystemEntityType.file) {
-        throw const FileSystemException('Saved summary must be a regular file');
+    final failed = await deleteAll([activityId]);
+    if (failed.isNotEmpty) throw failed.values.first;
+  }
+
+  /// Removes the summaries of sessions being deleted [P1-61], with any copy
+  /// a save cut short left behind (one folder scan for the batch). Folders
+  /// that are links or files are refused, never followed, as when saving.
+  /// Later saves for these sessions are refused until [allowSaves]. Returns
+  /// the sessions that failed, with their errors.
+  Future<Map<String, Object>> deleteAll(Iterable<String> activityIds) async {
+    final failed = <String, Object>{};
+    final ids = [for (final id in activityIds) validateTranscriptId(id)];
+    for (final id in ids) {
+      final file = _file(id);
+      try {
+        await _locked(file, () async {
+          _deleted.add(_key(file));
+          await _checkDirectory();
+          final type = await FileSystemEntity.type(
+            file.path,
+            followLinks: false,
+          );
+          if (type != FileSystemEntityType.notFound &&
+              type != FileSystemEntityType.file) {
+            throw const FileSystemException(
+              'Saved summary must be a regular file',
+            );
+          }
+          if (type == FileSystemEntityType.file) await file.delete();
+        });
+      } on Object catch (error) {
+        failed[id] = error;
       }
-      if (type == FileSystemEntityType.file) await file.delete();
-      // A save cut short (the app closed before the rename) leaves a full
-      // copy in a temporary file; it goes too [P1-61].
-      if (!await _directory.exists()) return;
-      final prefix = '${validateTranscriptId(activityId)}.json.tmp-';
-      await for (final entry in _directory.list(followLinks: false)) {
-        final name = entry.uri.pathSegments.lastWhere((p) => p.isNotEmpty);
-        if (entry is File && name.startsWith(prefix)) await entry.delete();
+    }
+    final pending = {
+      for (final id in ids)
+        if (!failed.containsKey(id)) '$id.json.tmp-': id,
+    };
+    if (pending.isEmpty) return failed;
+    try {
+      if (await _directory.exists()) {
+        await for (final entry in _directory.list(followLinks: false)) {
+          if (entry is! File) continue;
+          final name = entry.uri.pathSegments.lastWhere((p) => p.isNotEmpty);
+          final dot = name.indexOf('.json.tmp-');
+          if (dot <= 0) continue;
+          final id = pending[name.substring(0, dot + '.json.tmp-'.length)];
+          if (id == null) continue;
+          try {
+            await entry.delete();
+          } on Object catch (error) {
+            failed[id] = error;
+          }
+        }
       }
-    });
+    } on Object catch (error) {
+      for (final id in pending.values) {
+        failed.putIfAbsent(id, () => error);
+      }
+    }
+    return failed;
+  }
+
+  /// Saves for these sessions are allowed again: their deletion did not go
+  /// ahead [P1-61].
+  void allowSaves(Iterable<String> activityIds) {
+    for (final id in activityIds) {
+      _deleted.remove(_key(_file(id)));
+    }
   }
 
   static String _key(File file) => Platform.isWindows
