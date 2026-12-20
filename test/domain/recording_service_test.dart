@@ -144,6 +144,56 @@ void main() {
     });
   });
 
+  group('P1-63 FR-CONF-08 FR-REC-08 a conference delete holds the start '
+      'lock', () {
+    test('P1-63 a start asked for while a delete holds the lock waits, then '
+        'finds its session gone and writes nothing', () async {
+      final release = Completer<void>();
+      final held = Completer<void>();
+      final delete = service.runWithCommitLock(() async {
+        held.complete();
+        await release.future;
+        await t.conferences.deleteIfSessions(conference.id, {keynote.id});
+      });
+      await held.future;
+      var startDone = false;
+      final start = service
+          .start(keynote.id)
+          .whenComplete(() => startDone = true);
+      await Future<void>.delayed(Duration.zero);
+      expect(startDone, isFalse);
+
+      release.complete();
+      await delete;
+      expect(await start, StartOutcome.activityNotFound);
+      expect(service.status.state, RecordingState.idle);
+      expect(engine.startedPaths, isEmpty);
+    });
+
+    test('P1-63 a delete that asks while a start is under way sees the '
+        'recording once the start has finished', () async {
+      final engineStarted = Completer<void>();
+      final release = Completer<void>();
+      engine.onStart = (path) async {
+        engineStarted.complete();
+        await release.future;
+      };
+      final start = service.start(keynote.id);
+      await engineStarted.future;
+      RecordingState? seen;
+      final delete = service.runWithCommitLock(() async {
+        seen = service.status.state;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(seen, isNull);
+
+      release.complete();
+      expect(await start, StartOutcome.started);
+      await delete;
+      expect(seen, RecordingState.recording);
+    });
+  });
+
   group('FR-REC-02 record straight to disk', () {
     test('FR-REC-02 encoder writes to a file under the media root and the '
         'row stores the relative path', () async {

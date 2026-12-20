@@ -113,6 +113,19 @@ class _BusyRecorder implements RecordingService {
       ? RecordingStatus(state: RecordingState.recording, activityId: activityId)
       : RecordingStatus.idle;
 
+  /// Runs [action] once [lockFree] completes, as the real recorder runs it
+  /// when no start holds its lock.
+  Future<void> lockFree = Future<void>.value();
+  final locked = <String>[];
+
+  @override
+  Future<T> runWithCommitLock<T>(Future<T> Function() action) async {
+    locked.add('wait');
+    await lockFree;
+    locked.add('run');
+    return action();
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -909,6 +922,37 @@ void main() {
     ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
 
     await deleteEverything(tester);
+    expect(errorText(tester), contains('still running'));
+    expect(await repo.get(initial.id), isNotNull);
+    expect(area.restored, [session]);
+  });
+
+  testWidgets('P1-63 FR-CONF-08 FR-REC-08 the last check waits for a start '
+      'under way and sees its recording, so nothing is deleted', (
+    tester,
+  ) async {
+    final (initial, session) = await seed();
+    final recorder = _BusyRecorder(session, busy: false);
+    final start = Completer<void>();
+    recorder.lockFree = start.future;
+    final area = _FakeArea();
+    await openDialog(tester, [
+      deletingAreaProvider.overrideWithValue(area),
+      recordingServiceProvider.overrideWithValue(recorder),
+    ], (context) => ConferenceDeleteDialog.show(context, conference: initial));
+
+    await deleteEverything(tester, settle: false);
+    for (var i = 0; i < 20 && recorder.locked.isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    expect(recorder.locked, ['wait']);
+    expect(await repo.get(initial.id), isNotNull);
+
+    // The start that held the lock finishes: the session is now recording.
+    recorder.busy = true;
+    start.complete();
+    await tester.pumpAndSettle();
+    expect(recorder.locked, ['wait', 'run']);
     expect(errorText(tester), contains('still running'));
     expect(await repo.get(initial.id), isNotNull);
     expect(area.restored, [session]);

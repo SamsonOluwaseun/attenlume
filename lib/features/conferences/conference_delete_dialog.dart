@@ -35,6 +35,9 @@ class ConferenceDeletions {
   }
 }
 
+/// What the delete found under the recorder's lock [P1-63].
+enum _LastCheck { recording, deleted, changed }
+
 final conferenceDeletionsProvider = Provider<ConferenceDeletions>(
   (ref) => ConferenceDeletions(),
 );
@@ -224,16 +227,28 @@ class _ConferenceDeleteDialogState
         }
         if (staged) {
           try {
-            if (recordingIn(ids)) {
-              // A recording may have started on one of these sessions while
-              // the files moved; check again just before the records go.
-              error = recordingMessage;
-            } else if (await repo.deleteIfSessions(conference.id, ids)) {
-              deleted = true;
-            } else {
-              // An activity was added meanwhile (a shortcut); it is not
-              // deleted unseen.
-              changed = true;
+            // The last check and the records' removal hold the recorder's
+            // lock, the one every start, resume and switch takes, so no
+            // start runs between them: a start that came first is seen
+            // here, and one that waited finds its session gone and is
+            // refused [P1-63].
+            final outcome = await recorder.runWithCommitLock(() async {
+              // A recording may have started on one of these sessions
+              // while the files moved.
+              if (recordingIn(ids)) return _LastCheck.recording;
+              return await repo.deleteIfSessions(conference.id, ids)
+                  ? _LastCheck.deleted
+                  // An activity was added meanwhile (a shortcut); it is
+                  // not deleted unseen.
+                  : _LastCheck.changed;
+            });
+            switch (outcome) {
+              case _LastCheck.recording:
+                error = recordingMessage;
+              case _LastCheck.deleted:
+                deleted = true;
+              case _LastCheck.changed:
+                changed = true;
             }
           } on Object {
             error =
