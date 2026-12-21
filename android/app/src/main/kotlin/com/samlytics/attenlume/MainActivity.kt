@@ -46,6 +46,7 @@ class MainActivity : FlutterFragmentActivity() {
         ForegroundServiceChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         FreeSpaceChannel.attach(flutterEngine.dartExecutor.binaryMessenger)
         BatteryChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
+        DeviceMemoryChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         PhotoPickerChannel.attach(flutterEngine.dartExecutor.binaryMessenger, this)
         supportLinkChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -103,6 +104,7 @@ class MainActivity : FlutterFragmentActivity() {
         supportLinkChannel?.setMethodCallHandler(null)
         supportLinkChannel = null
         PhotoPickerChannel.detach()
+        DeviceMemoryChannel.detach()
         BatteryChannel.detach()
         FreeSpaceChannel.detach()
         ForegroundServiceChannel.detach()
