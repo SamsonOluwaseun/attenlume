@@ -55,7 +55,21 @@ Open **Settings > Support Attenlume** at any time on eligible direct builds,
 even after dismissing reminders. You can also [support Attenlume on PayPal](https://www.paypal.com/donate/?hosted_button_id=EMQCVQHTPDR2U).
 Choose GBP 5, 10, 20 or a custom amount there; gifts are entirely voluntary.
 
-## New in 0.1.12
+## New in 0.1.13
+
+The 0.1.13 Android and Windows test builds include the following changes:
+
+- Android now reads the phone's memory. Phones with 6 GB or more summarise
+  long sessions in larger parts (fewer parts, so the summary finishes
+  sooner), and Settings > Optional AI recommends a model for the phone.
+  Phones with 4 GB, or where memory cannot be read, keep the earlier safe
+  setting. The larger settings are not yet measured on a phone for heat
+  and speed.
+- A recording started at the same moment as a conference delete can no
+  longer slip in between: either the delete sees the recording and stops,
+  or the recording finds its session gone and does not start.
+
+## Earlier: 0.1.12
 
 The 0.1.12 Android and Windows test builds include the following changes:
 
@@ -73,25 +87,6 @@ The 0.1.12 Android and Windows test builds include the following changes:
   detection is still pending.
 - Record shortcuts wait for crash recovery and for a conference delete to
   finish before starting.
-
-## Earlier: 0.1.11
-
-The 0.1.11 builds included:
-
-- Import external MP3, M4A, WAV and AAC audio into a conference activity, with
-  progress and cancellation. Imported MP3/WAV/AAC files support playback,
-  transcription and original-audio export; cuts and trimming require M4A.
-- Optional speech detection skips long pauses before local transcription.
-  Its small Silero file downloads only when the user requests model installation.
-- Likely session-name fixes are stored as transcript corrections; the original
-  recognised text remains available.
-- Android/Windows summaries offer a larger model and a smaller Gemma 3 1B
-  option, plus editable summary instructions. Smaller-model question quality
-  varies. Device memory recommendations currently work on Windows; Android
-  memory detection is pending. No language model downloads automatically.
-- iOS retains shared recording/transcription/import features, but the current
-  canonical source explicitly disables local AI summaries pending Mac runtime
-  integration. iOS builds and device checks must be performed on the Mac.
 
 ## Develop
 

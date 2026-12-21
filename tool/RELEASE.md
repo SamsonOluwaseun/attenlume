@@ -14,7 +14,7 @@ Keep signing configuration private; never commit keys or android/key.properties.
    integration_test. Do not hand-edit generated registrants or remove test deps.
 3. Windows (Flutter, Visual Studio C++ toolchain and Inno Setup6 required):
 
-   powershell -File tool/build_windows_installer.ps1 -DirectSupport -OutDir C:/dev/attenlume-release/v0.1.12
+   powershell -File tool/build_windows_installer.ps1 -DirectSupport -OutDir C:/dev/attenlume-release/v0.1.13
 
    DirectSupport is only for the reviewed directly distributed Windows build.
    Omit it for default builds. Do not enable direct flags for store/iOS packages.
@@ -26,8 +26,8 @@ Keep signing configuration private; never commit keys or android/key.properties.
 6. Write release notes with implemented functions and explicit unverified limits.
    Generate and verify the canonical checksum manifest:
 
-   python tool/verify_release_assets.py generate C:/dev/attenlume-release/v0.1.12
-   python tool/verify_release_assets.py verify C:/dev/attenlume-release/v0.1.12
+   python tool/verify_release_assets.py generate C:/dev/attenlume-release/v0.1.13
+   python tool/verify_release_assets.py verify C:/dev/attenlume-release/v0.1.13
 
 7. Commit source, refresh/check the cumulative iOS update pack and record its path
    in local handover. Mac signing/native changes must be preserved during merge.
