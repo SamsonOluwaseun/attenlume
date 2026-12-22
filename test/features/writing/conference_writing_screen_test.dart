@@ -500,6 +500,33 @@ void main() {
     expect(find.byType(ConferenceWritingScreen), findsNothing);
   });
 
+  testWidgets('P3-03 Back waits while a new draft replaces the old file '
+      '(Codex review round 13)', (tester) async {
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'New'),
+      pushed: true,
+    );
+    store.saveGate = Completer<void>();
+    await tester.tap(find.byKey(const Key('writing-create')));
+    // Let the model answer and the save start; it then waits on the gate.
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(find.byKey(const Key('writing-stop')), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.byType(ConferenceWritingScreen), findsOneWidget);
+    store.saveGate!.complete();
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'New');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(ConferenceWritingScreen), findsNothing);
+  });
+
   testWidgets('P3-03 leaving with nothing unsaved does not ask', (
     tester,
   ) async {

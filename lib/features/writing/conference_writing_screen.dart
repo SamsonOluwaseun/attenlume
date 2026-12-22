@@ -400,11 +400,13 @@ class _ConferenceWritingScreenState
     return PopScope(
       // While a save runs, Back waits: offering "Discard" then could not
       // stop the edits being written (Codex review round 10).
-      canPop: !_saving && !_hasUnsavedEdits,
+      // The same holds while a new draft replaces the old file: leaving and
+      // reopening then could load the old draft (Codex review round 13).
+      canPop: !_saving && !_committing && !_hasUnsavedEdits,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _abandonRun();
-        } else if (!_saving) {
+        } else if (!_saving && !_committing) {
           unawaited(_confirmLeave());
         }
       },

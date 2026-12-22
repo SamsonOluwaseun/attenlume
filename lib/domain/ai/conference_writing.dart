@@ -402,7 +402,7 @@ final _opening = RegExp(
 /// "Let me know if you want to collaborate on these ideas." stay.
 final _closings = [
   RegExp(
-    r"^\s*(let me know|feel free to let me know|just let me know) if (you('d| would) like (me to\b|any (changes|edits|adjustments|tweaks|revisions)\b)|you want me to\b|there'?s anything else\b)",
+    r"^\s*(let me know|feel free to let me know|just let me know) if (you('d| would) like any (changes|edits|adjustments|tweaks|revisions)\b|you('d| would) like me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b|you want me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b|there'?s anything else\b)",
     caseSensitive: false,
   ),
   RegExp(

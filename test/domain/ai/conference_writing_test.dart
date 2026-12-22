@@ -239,6 +239,9 @@ void main() {
         'Smaller teams win.\n\nLet me know if these changes have affected '
             'your team.',
         'Smaller teams win.\n\nWould you like to see this in your industry?',
+        // Round 13: an offer to readers, not to revise the draft.
+        'Smaller teams win.\n\nLet me know if you want me to share my '
+            'slides.',
       ]) {
         expect(cleanWritingAnswer(kept), kept);
       }
