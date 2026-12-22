@@ -360,6 +360,19 @@ String writingPrompt(WritingContext context, List<String> lines) {
       final keep = b.summary.length - (total() - budget) * 4 - 4;
       b.summary = keep > 20 ? '${b.summary.substring(0, keep)}…' : '';
     }
+    // A points-only session kept one point; if that point alone is too
+    // long it is shortened too, never sent over budget (Codex review
+    // round 21).
+    while (total() > budget && b.items.isNotEmpty) {
+      final item = b.items.last;
+      final keep = item.length - (total() - budget) * 4 - 4;
+      final label = item.indexOf(': ') + 2;
+      if (b.items.length == 1 && keep > label + 20) {
+        b.replaceLastItem('${item.substring(0, keep)}…');
+      } else {
+        b.removeLastItem();
+      }
+    }
     if (empty(b)) {
       return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut + 1);
     }
@@ -397,6 +410,14 @@ class _Block {
     final cost = _itemTokens.removeLast();
     _itemTotal -= cost;
     return cost;
+  }
+
+  /// Replaces the last point or follow-up, keeping the cached cost right.
+  void replaceLastItem(String item) {
+    items[items.length - 1] = item;
+    final cost = _lineTokens('$code $item');
+    _itemTotal += cost - _itemTokens.last;
+    _itemTokens[_itemTokens.length - 1] = cost;
   }
 
   List<String> get lines => [

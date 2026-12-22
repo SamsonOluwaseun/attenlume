@@ -167,6 +167,30 @@ void main() {
       expect(fitted.leftOut, 1);
     });
 
+    test('P3-03 a single oversized point is shortened to fit, never sent '
+        'over budget (Codex review round 21)', () {
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + (l.length / 4).ceil() + 1);
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          summary: SessionSummary(
+            activityId: 'a',
+            modelId: 'gemma',
+            createdAt: DateTime.utc(2026, 12, 1),
+            materialFingerprint: 'fp-a',
+            summary: '',
+            points: [SummaryItem(text: 'word ' * 600, at: Duration.zero)],
+            followUps: const [],
+            questions: const [],
+          ),
+        ),
+      ], 80);
+      expect(fitted.sessionIds, ['a']);
+      expect(tokens(fitted.lines), lessThanOrEqualTo(80));
+      expect(fitted.lines.last, startsWith('[S1] POINT: word word'));
+    });
+
     test('P3-03 a session cut down to its title alone is not written from '
         '(Codex review round 8)', () {
       final fitted = fitWritingSources([
