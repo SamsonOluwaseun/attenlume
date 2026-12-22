@@ -102,6 +102,7 @@ class FollowUpReminderCoordinator {
     final conferenceArchivedCache = <String, bool?>{};
 
     final eligible = <Activity>[];
+    final elapsedEligibleIds = <String>{};
     for (final item in pending) {
       if (excludeActivityIds.contains(item.id) ||
           excludeConferenceIds.contains(item.conferenceId)) {
@@ -118,7 +119,15 @@ class FollowUpReminderCoordinator {
       if (archived == null || archived) continue;
       if (item.followUpDone || !hasFollowUpAction(item)) continue;
       final reminder = item.followUpReminderUtc;
-      if (reminder == null || !reminder.toUtc().isAfter(nowUtc)) continue;
+      if (reminder == null) continue;
+      if (!reminder.toUtc().isAfter(nowUtc)) {
+        // Leave elapsed-but-still-eligible reminders untouched: do not cancel
+        // (may still be pending under inexactAllowWhileIdle or already shown
+        // in the notification tray), do not reschedule, and do not count them
+        // against the future window cap.
+        elapsedEligibleIds.add(item.id);
+        continue;
+      }
       eligible.add(item);
     }
 
@@ -138,16 +147,21 @@ class FollowUpReminderCoordinator {
       for (final item in initialWindow) item.id,
     };
 
-    // Cancel displaced and overflow notifications before scheduling new ones
-    // so we never transiently exceed the platform's pending notification limit.
+    // Cancel displaced future notifications and explicitly ineligible
+    // notifications before scheduling new ones so we never transiently exceed
+    // the platform's pending notification limit. Elapsed-but-eligible
+    // reminders are left alone unless the user just edited that reminder.
     final shouldCancelAllOverflow = cancelAllOverflow || !_hasReconciledOnce;
     final idsToCancel = <String>{
       for (final id in _knownScheduledIds)
-        if (!initialWindowIds.contains(id)) id,
+        if (!initialWindowIds.contains(id) && !elapsedEligibleIds.contains(id))
+          id,
       if (shouldCancelAllOverflow)
         for (final item in initialOverflow) item.id,
       if (targetActivityId != null &&
-          !initialWindowIds.contains(targetActivityId))
+          !initialWindowIds.contains(targetActivityId) &&
+          (!elapsedEligibleIds.contains(targetActivityId) ||
+              requestPermissionForTarget))
         targetActivityId,
     };
     for (final id in idsToCancel) {
@@ -184,12 +198,21 @@ class FollowUpReminderCoordinator {
         return;
       }
       final conference = await conferences.get(current.conferenceId);
+      final currentReminder = current.followUpReminderUtc;
       if (conference == null ||
-          !_shouldSchedule(
-            current,
-            conferenceArchived: conference.isArchived,
-          )) {
+          conference.isArchived ||
+          current.followUpDone ||
+          !hasFollowUpAction(current) ||
+          currentReminder == null) {
         _knownScheduledIds.remove(candidate.id);
+        return;
+      }
+      if (!currentReminder.toUtc().isAfter(clock().toUtc())) {
+        if (isTarget && requestPermissionForTarget) {
+          await scheduler.cancel(current.id);
+          _knownScheduledIds.remove(current.id);
+          targetStatus = ReminderScheduleStatus.expired;
+        }
         return;
       }
 
@@ -256,6 +279,10 @@ class FollowUpReminderCoordinator {
     if (targetActivityId != null) {
       if (targetStatus != null) {
         resolvedTargetStatus = targetStatus;
+      } else if (elapsedEligibleIds.contains(targetActivityId)) {
+        resolvedTargetStatus = requestPermissionForTarget
+            ? ReminderScheduleStatus.expired
+            : null;
       } else if (!initialWindowIds.contains(targetActivityId)) {
         if (sawPermissionDenied) {
           resolvedTargetStatus = ReminderScheduleStatus.permissionDenied;
@@ -374,11 +401,14 @@ class FollowUpReminderCoordinator {
       await _reconcile();
       return null;
     }
-    if (!current.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
+    final isFuture = current.followUpReminderUtc!.toUtc().isAfter(
+      clock().toUtc(),
+    );
+    if (!isFuture && requestPermission) {
       await scheduler.cancel(current.id);
       _knownScheduledIds.remove(current.id);
       await _reconcile();
-      return requestPermission ? ReminderScheduleStatus.expired : null;
+      return ReminderScheduleStatus.expired;
     }
     final conference = await conferences.get(current.conferenceId);
     if (conference == null || conference.isArchived) {
@@ -388,6 +418,10 @@ class FollowUpReminderCoordinator {
       return requestPermission
           ? ReminderScheduleStatus.savedWithoutAlert
           : null;
+    }
+    if (!isFuture) {
+      await _reconcile();
+      return null;
     }
     final result = await _reconcile(
       targetActivityId: current.id,

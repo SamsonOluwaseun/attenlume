@@ -401,27 +401,63 @@ void main() {
 
   test('P3-05 FR-ACT-08 syncActivityAfterEdit returns expired only when edited reminder is in the past', () async {
     final conf = await t.conference();
+    final reminderTime = DateTime.utc(2026, 11, 4, 10, 5);
     final act = await t.activities.create(
       conferenceId: conf.id,
       typeId: builtinTypeId('business_conversation'),
       followUpText: 'Send brochure',
-      followUpReminderUtc: DateTime.utc(2026, 11, 4, 9, 0),
+      followUpReminderUtc: reminderTime,
     );
 
+    // Schedule while future so the reminder is known-scheduled.
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {act.id});
+
+    // Advance clock past reminder time (now - 1min).
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.clearLog();
+
+    // Non-reminder edit leaves elapsed eligible reminder alone.
+    final nonEditedStatus = await coordinator.syncActivityAfterEdit(
+      act,
+      requestPermission: false,
+    );
+    expect(nonEditedStatus, isNull);
+    expect(scheduler.cancelled, isEmpty);
+    expect(scheduler.activeScheduledIds, {act.id});
+
+    // Explicit reminder edit with a past time cancels and returns expired.
     final editedStatus = await coordinator.syncActivityAfterEdit(
       act,
       requestPermission: true,
     );
     expect(editedStatus, ReminderScheduleStatus.expired);
     expect(scheduler.cancelled, [act.id]);
+    expect(scheduler.activeScheduledIds, isEmpty);
 
+    // Archiving a conference cancels an elapsed reminder even on non-edited sync.
+    final archivedConf = await t.conference(
+      name: 'Samlytics Conference 2026 Archived Elapsed',
+    );
+    final archivedAct = await t.activities.create(
+      conferenceId: archivedConf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up archived',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 10),
+    );
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {archivedAct.id});
+
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 11));
+    await t.conferences.archive(archivedConf.id);
     scheduler.clearLog();
-    final nonEditedStatus = await coordinator.syncActivityAfterEdit(
-      act,
+    final archivedStatus = await coordinator.syncActivityAfterEdit(
+      archivedAct,
       requestPermission: false,
     );
-    expect(nonEditedStatus, isNull);
-    expect(scheduler.cancelled, [act.id]);
+    expect(archivedStatus, isNull);
+    expect(scheduler.cancelled, [archivedAct.id]);
+    expect(scheduler.activeScheduledIds, isEmpty);
   });
 
   test('P3-05 FR-ACT-08 setReminder returns savedWithoutAlert when conference is archived', () async {
@@ -984,5 +1020,136 @@ void main() {
       expect(cancelIndex, greaterThanOrEqualTo(0));
       expect(cancelIndex, lessThan(firstScheduleIndex));
     }
+  });
+
+  test('P3-05 FR-ACT-08 reconcile on resume leaves elapsed known-scheduled reminder alone while cancelling displaced future and marked-done reminders', () async {
+    final conf = await t.conference();
+    final elapsedAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Elapsed chat',
+      followUpText: 'Call back',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    final future1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 1',
+      followUpText: 'Send deck',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 11, 0),
+    );
+    final future2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 2',
+      followUpText: 'Send quote',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 12, 0),
+    );
+
+    final capped = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 2,
+    );
+
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {elapsedAct.id, future1.id});
+
+    // Advance clock to 10:06 so elapsedAct is at now - 1min.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.clearLog();
+
+    final count = await capped.rescheduleAllPending();
+    expect(scheduler.cancelled, isNot(contains(elapsedAct.id)));
+    expect(
+      scheduler.scheduled.map((e) => e.$1.id),
+      isNot(contains(elapsedAct.id)),
+    );
+    expect(scheduler.activeScheduledIds, contains(elapsedAct.id));
+    expect(count, 2);
+    expect(scheduler.activeScheduledIds, {
+      elapsedAct.id,
+      future1.id,
+      future2.id,
+    });
+
+    // Adding an earlier future reminder displaces future2 without cancelling elapsedAct.
+    final future0 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 0',
+      followUpText: 'Quick email',
+    );
+    scheduler.clearLog();
+    final status = await capped.setReminder(
+      future0.id,
+      DateTime.utc(2026, 11, 4, 10, 30),
+    );
+    expect(status, ReminderScheduleStatus.scheduled);
+    expect(
+      scheduler.events.indexOf('cancel:${future2.id}'),
+      greaterThanOrEqualTo(0),
+    );
+    expect(
+      scheduler.events.indexOf('cancel:${future2.id}'),
+      lessThan(scheduler.events.indexOf('schedule:${future0.id}')),
+    );
+    expect(scheduler.cancelled, isNot(contains(elapsedAct.id)));
+    expect(scheduler.activeScheduledIds, {
+      elapsedAct.id,
+      future0.id,
+      future1.id,
+    });
+
+    // Marking elapsedAct done cancels it.
+    scheduler.clearLog();
+    await capped.markDone(elapsedAct.id);
+    expect(scheduler.cancelled, contains(elapsedAct.id));
+    expect(scheduler.activeScheduledIds, isNot(contains(elapsedAct.id)));
+  });
+
+  test('P3-05 FR-ACT-08 reconcile cancels elapsed known-scheduled reminder once it becomes ineligible', () async {
+    final conf = await t.conference();
+    final actA = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Chat A',
+      followUpText: 'Follow up A',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    final actB = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Chat B',
+      followUpText: 'Follow up B',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {actA.id, actB.id});
+
+    // Advance clock to now + 1min so both reminders are elapsed.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+
+    // Mark actA done directly in the repository (outside coordinator.markDone).
+    await t.activities.markFollowUpDone(actA.id, done: true);
+    scheduler.clearLog();
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.cancelled, contains(actA.id));
+    expect(scheduler.cancelled, isNot(contains(actB.id)));
+    expect(scheduler.activeScheduledIds, {actB.id});
+
+    // Clear actB's follow-up text and sync.
+    await t.activities.update(
+      actB.id,
+      const ActivitiesCompanion(followUpText: Value(null)),
+    );
+    final updatedB = (await t.activities.get(actB.id))!;
+    scheduler.clearLog();
+    await coordinator.syncActivityAfterEdit(updatedB, requestPermission: false);
+    expect(scheduler.cancelled, contains(actB.id));
+    expect(scheduler.activeScheduledIds, isEmpty);
   });
 }
