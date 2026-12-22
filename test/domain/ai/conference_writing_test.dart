@@ -230,6 +230,42 @@ void main() {
           'Smaller teams win.\n\nLet me know if you want to collaborate on '
           'these ideas.';
       expect(cleanWritingAnswer(invite), invite);
+      // Round 12: openings that name a draft word, and reader invitations
+      // that mention changes, are writing too.
+      for (final kept in [
+        "Here's what the briefing taught me:\n\nSmaller teams win.",
+        'Here is what changed after the product launch announcement blog '
+            'post:\n\nSmaller teams win.',
+        'Smaller teams win.\n\nLet me know if these changes have affected '
+            'your team.',
+        'Smaller teams win.\n\nWould you like to see this in your industry?',
+      ]) {
+        expect(cleanWritingAnswer(kept), kept);
+      }
+      for (final chatter in [
+        'Below is a draft:',
+        'Okay, here is your LinkedIn post:',
+        'Let me know if you would like me to shorten it.',
+        "Let me know if there's anything else.",
+        'Would you like me to tailor it for a technical audience?',
+        'Shall I make it more formal?',
+        'Feel free to tweak the wording.',
+      ]) {
+        expect(
+          cleanWritingAnswer('Smaller teams win.\n\n$chatter'),
+          chatter.endsWith(':')
+              ? 'Smaller teams win.\n\n$chatter'
+              : 'Smaller teams win.',
+          reason: chatter,
+        );
+        if (chatter.endsWith(':')) {
+          expect(
+            cleanWritingAnswer('$chatter\n\nSmaller teams win.'),
+            'Smaller teams win.',
+            reason: chatter,
+          );
+        }
+      }
       expect(
         cleanWritingAnswer('Smaller teams win.\n\nI hope this helps!'),
         'Smaller teams win.',

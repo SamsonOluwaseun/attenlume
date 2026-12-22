@@ -383,31 +383,44 @@ class _Block {
 
 final _separator = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');
 
-/// Only a line that introduces the draft itself ("Okay, here's a LinkedIn
-/// post drafted from the notes:"). An opening of the writing such as
-/// "Here's what I learned at the conference:" stays (Codex review round 10).
+// The cleaner removes only a short, fixed set of phrasings that announce
+// or offer to revise the draft. Anything looser kept catching real writing
+// (Codex review rounds 10 to 12), and a stray assistant line the user can
+// delete costs less than a lost hook or call to action.
+
+/// "Okay, here's a LinkedIn post drafted from the notes:", "Sure, here's
+/// the briefing:", "Below is a draft:". The draft word must follow "here's"
+/// and an article directly (up to three words between), so "Here's what
+/// the briefing taught me:" stays.
 final _opening = RegExp(
-  r"^\s*((okay|ok|sure|certainly|of course)\b[,!.]?\s*)?(here'?s|here is|below is|this is)\b[^:]*\b(draft|post|briefing|outline|blog|article|version|write-?up)\w*\b[^:]*:\s*$",
+  r"^\s*((okay|ok|sure|certainly|of course)\b[,!.]?\s*)?(here'?s|here is|below is) (a|an|the|your|my) ([\w-]+ ){0,3}(draft|post|briefing|outline|blog|article|version|write-?up)\b[^:]{0,60}:\s*$",
   caseSensitive: false,
 );
 
-/// Only offers about the draft itself ("Let me know if you'd like changes",
-/// "Would you like me to refine this?"): a short line that opens like an
-/// offer AND is about revising the draft. An invitation to readers, such
-/// as "Let me know if you want to collaborate on these ideas." or "Would
-/// you like to see this in your industry?", stays (Codex review round 11).
-final _closingStart = RegExp(
-  r"^\s*(let me know if\b|i hope this (helps|works)\b|feel free to\b|(would you like|do you want) me to\b|if you('d| would) like\b)",
-  caseSensitive: false,
-);
-final _aboutDraft = RegExp(
-  r'\b(th(is|e) (draft|post|briefing|outline|blog|article|version|write-?up|text|wording|tone)|changes|edits|adjustments|tweaks|revisions|refine|revise|shorten|lengthen|expand|rewrite|reword|adjust|anything else)\b|^\s*i hope this (helps|works)[.!]*\s*$',
-  caseSensitive: false,
-);
+/// Whole offers to revise the draft, phrased as an assistant speaks to its
+/// user. "Let me know if these changes have affected your team." and
+/// "Let me know if you want to collaborate on these ideas." stay.
+final _closings = [
+  RegExp(
+    r"^\s*(let me know|feel free to let me know|just let me know) if (you('d| would) like (me to\b|any (changes|edits|adjustments|tweaks|revisions)\b)|you want me to\b|there'?s anything else\b)",
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'^\s*(would you like|do you want) me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b',
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'^\s*(shall|should) i (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b',
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'^\s*feel free to (adjust|edit|change|tweak|modify)\b.*\b(the|this) (draft|post|briefing|outline|blog|article|tone|wording|text)\b',
+    caseSensitive: false,
+  ),
+  RegExp(r'^\s*i hope this (helps|works)[.!]*\s*$', caseSensitive: false),
+];
 bool _isClosing(String line) =>
-    line.length <= 160 &&
-    _closingStart.hasMatch(line) &&
-    _aboutDraft.hasMatch(line);
+    line.length <= 160 && _closings.any((r) => r.hasMatch(line));
 final _placeholder = RegExp(
   r'^\s*[-–—]*\s*\[(your name|name)\]\s*$',
   caseSensitive: false,
