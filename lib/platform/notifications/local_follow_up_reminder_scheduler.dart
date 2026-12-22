@@ -288,6 +288,7 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
           channelDescription: channelDescription,
           importance: Importance.high,
           priority: Priority.high,
+          visibility: NotificationVisibility.private,
           icon: '@drawable/ic_tile_record',
         ),
         iOS: DarwinNotificationDetails(

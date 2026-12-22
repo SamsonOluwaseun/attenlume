@@ -12,6 +12,7 @@ ActivitySummary _summary(
   String? followUpText = 'Follow up',
   DateTime? reminderUtc,
   bool done = false,
+  bool isPrivate = false,
   DateTime? createdAt,
 }) {
   final at = createdAt ?? DateTime.utc(2026, 3, 27, 10, 0);
@@ -38,7 +39,7 @@ ActivitySummary _summary(
       tags: const [],
       status: ActivityStatus.completed,
       recordingPermissionStatus: RecordingPermissionStatus.participantAware,
-      isPrivate: false,
+      isPrivate: isPrivate,
       contactName: contactName,
       followUpText: followUpText,
       followUpReminderUtc: reminderUtc,
@@ -155,6 +156,50 @@ void main() {
         );
       },
     );
+
+    test('P3-05 FR-ACT-08 private activity uses generic notification title and body', () {
+      final privateAct = _summary(
+        'priv-1',
+        title: 'Confidential deal',
+        contactName: 'Dr Morgan Private',
+        followUpText: 'Send signed NDA draft',
+        isPrivate: true,
+      ).activity;
+      final title = followUpNotificationTitle(privateAct);
+      final body = followUpNotificationBody(privateAct);
+      expect(title, 'Follow-up reminder');
+      expect(body, 'You have a follow-up due. Open Attenlume to see it.');
+      for (final text in [title, body]) {
+        expect(text, isNot(contains('Dr Morgan Private')));
+        expect(text, isNot(contains('Confidential deal')));
+        expect(text, isNot(contains('Send signed NDA draft')));
+        expect(text, isNot(contains('\u2014')));
+      }
+      final encoded = encodeFollowUpPayload(
+        conferenceId: privateAct.conferenceId,
+        activityId: privateAct.id,
+      );
+      expect(
+        decodeFollowUpPayload(encoded),
+        FollowUpNotificationTap(
+          conferenceId: privateAct.conferenceId,
+          activityId: privateAct.id,
+        ),
+      );
+
+      final publicAct = _summary(
+        'pub-1',
+        title: 'Confidential deal',
+        contactName: 'Dr Morgan Private',
+        followUpText: 'Send signed NDA draft',
+        isPrivate: false,
+      ).activity;
+      expect(
+        followUpNotificationTitle(publicAct),
+        'Follow up: Dr Morgan Private',
+      );
+      expect(followUpNotificationBody(publicAct), 'Send signed NDA draft');
+    });
 
     test(
       'P3-05 notification id is deterministic and avoids foreground id 1001',

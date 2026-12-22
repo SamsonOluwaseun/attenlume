@@ -118,17 +118,30 @@ int followUpNotificationId(String activityId) {
   return 100000 + (hash & 0x3FFFFFFF);
 }
 
-/// Title shown in the reminder notification: contact name when present,
-/// otherwise the activity title.
+/// Generic notification title used for private activities so sensitive
+/// details stay off the lock screen.
+const privateFollowUpNotificationTitle = 'Follow-up reminder';
+
+/// Generic notification body used for private activities so sensitive
+/// details stay off the lock screen.
+const privateFollowUpNotificationBody =
+    'You have a follow-up due. Open Attenlume to see it.';
+
+/// Title shown in the reminder notification: generic text for private
+/// activities, otherwise the contact name when present or the activity title.
 String followUpNotificationTitle(Activity activity) {
+  if (activity.isPrivate) return privateFollowUpNotificationTitle;
   final contact = activity.contactName?.trim() ?? '';
   final target = contact.isNotEmpty ? contact : activity.title.trim();
   return 'Follow up: $target';
 }
 
-/// Body shown in the reminder notification.
-String followUpNotificationBody(Activity activity) =>
-    (activity.followUpText ?? '').trim();
+/// Body shown in the reminder notification: generic text for private
+/// activities, otherwise the follow-up action text.
+String followUpNotificationBody(Activity activity) {
+  if (activity.isPrivate) return privateFollowUpNotificationBody;
+  return (activity.followUpText ?? '').trim();
+}
 
 /// True when [activity] has a non-blank follow-up action.
 bool hasFollowUpAction(Activity activity) =>

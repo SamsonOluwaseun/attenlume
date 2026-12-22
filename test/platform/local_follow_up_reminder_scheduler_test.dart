@@ -61,6 +61,7 @@ class _FakeNotificationsPlugin extends Fake
         ({
           int id,
           tz.TZDateTime scheduledDate,
+          NotificationDetails notificationDetails,
           AndroidScheduleMode androidScheduleMode,
           String? title,
           String? body,
@@ -108,6 +109,7 @@ class _FakeNotificationsPlugin extends Fake
     scheduledCalls.add((
       id: id,
       scheduledDate: scheduledDate,
+      notificationDetails: notificationDetails,
       androidScheduleMode: androidScheduleMode,
       title: title,
       body: body,
@@ -125,7 +127,14 @@ class _FakeNotificationsPlugin extends Fake
   }
 }
 
-Activity _activity(String id, {required DateTime reminderUtc}) {
+Activity _activity(
+  String id, {
+  required DateTime reminderUtc,
+  bool isPrivate = false,
+  String title = 'Coffee chat',
+  String? contactName = 'Alex Example',
+  String? followUpText = 'Send brochure',
+}) {
   final at = DateTime.utc(2026, 11, 4, 10, 0);
   final typeDef = builtinActivityTypes.firstWhere(
     (t) => t.key == 'business_conversation',
@@ -134,14 +143,14 @@ Activity _activity(String id, {required DateTime reminderUtc}) {
     id: id,
     conferenceId: 'conf-1',
     typeId: typeDef.id,
-    title: 'Coffee chat',
+    title: title,
     speakerNames: const [],
     tags: const [],
     status: ActivityStatus.completed,
     recordingPermissionStatus: RecordingPermissionStatus.participantAware,
-    isPrivate: false,
-    contactName: 'Alex Example',
-    followUpText: 'Send brochure',
+    isPrivate: isPrivate,
+    contactName: contactName,
+    followUpText: followUpText,
     followUpReminderUtc: reminderUtc,
     followUpDone: false,
     createdAt: at,
@@ -650,5 +659,91 @@ void main() {
     expect(call.scheduledDate.minute, 30);
     expect(call.scheduledDate.second, 0);
     expect(call.scheduledDate.toIso8601String(), '2026-10-25T01:30:00.000Z');
+  });
+
+  test('P3-05 FR-ACT-08 schedule uses generic text for private activity, keeps payload intact and sets Android visibility private', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    final status = await scheduler.schedule(
+      _activity(
+        'act-priv-1',
+        reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+        isPrivate: true,
+        title: 'Sensitive HR chat',
+        contactName: 'Jordan Secret',
+        followUpText: 'Discuss contract terms',
+      ),
+      requestPermission: true,
+    );
+
+    expect(status, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls, hasLength(1));
+    final call = plugin.scheduledCalls.single;
+    expect(call.title, 'Follow-up reminder');
+    expect(call.body, 'You have a follow-up due. Open Attenlume to see it.');
+    for (final text in [call.title ?? '', call.body ?? '']) {
+      expect(text, isNot(contains('Jordan Secret')));
+      expect(text, isNot(contains('Sensitive HR chat')));
+      expect(text, isNot(contains('Discuss contract terms')));
+      expect(text, isNot(contains('\u2014')));
+    }
+    expect(
+      decodeFollowUpPayload(call.payload),
+      const FollowUpNotificationTap(
+        conferenceId: 'conf-1',
+        activityId: 'act-priv-1',
+      ),
+    );
+    expect(
+      call.notificationDetails.android?.visibility,
+      NotificationVisibility.private,
+    );
+    expect(call.notificationDetails.iOS?.presentAlert, isTrue);
+    expect(call.notificationDetails.iOS?.presentBadge, isTrue);
+    expect(call.notificationDetails.iOS?.presentSound, isTrue);
+  });
+
+  test('P3-05 FR-ACT-08 schedule keeps non-private text and sets Android visibility private', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    final status = await scheduler.schedule(
+      _activity(
+        'act-pub-1',
+        reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+        isPrivate: false,
+        contactName: 'Alex Example',
+        followUpText: 'Send brochure',
+      ),
+      requestPermission: true,
+    );
+
+    expect(status, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls, hasLength(1));
+    final call = plugin.scheduledCalls.single;
+    expect(call.title, 'Follow up: Alex Example');
+    expect(call.body, 'Send brochure');
+    expect(
+      decodeFollowUpPayload(call.payload),
+      const FollowUpNotificationTap(
+        conferenceId: 'conf-1',
+        activityId: 'act-pub-1',
+      ),
+    );
+    expect(
+      call.notificationDetails.android?.visibility,
+      NotificationVisibility.private,
+    );
   });
 }

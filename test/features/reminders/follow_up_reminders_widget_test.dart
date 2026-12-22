@@ -143,7 +143,11 @@ class _RecordingNotificationsPlugin extends Fake
         ({
           int id,
           tz.TZDateTime scheduledDate,
+          NotificationDetails notificationDetails,
           AndroidScheduleMode androidScheduleMode,
+          String? title,
+          String? body,
+          String? payload,
         })
       >[];
 
@@ -173,7 +177,11 @@ class _RecordingNotificationsPlugin extends Fake
     scheduledCalls.add((
       id: id,
       scheduledDate: scheduledDate,
+      notificationDetails: notificationDetails,
       androidScheduleMode: androidScheduleMode,
+      title: title,
+      body: body,
+      payload: payload,
     ));
   }
 
@@ -1746,6 +1754,138 @@ void main() {
       expect(stored.followUpDone, isFalse);
       expect(scheduler.scheduled, isEmpty);
       expect(scheduler.cancelled, contains(act.id));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen reschedules notification text when privacy is toggled on and off',
+    (tester) async {
+      final conf = await t.conference();
+      final reminderUtc = DateTime.utc(2026, 11, 5, 9, 0);
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Confidential deal',
+        contactName: 'Sam Sample',
+        followUpText: 'Share contract terms',
+        followUpReminderUtc: reminderUtc,
+        isPrivate: false,
+      );
+
+      final recordingPlugin = _RecordingNotificationsPlugin();
+      final localScheduler = LocalFollowUpReminderScheduler(
+        plugin: recordingPlugin,
+        permissionCheck: ({required requestPermission}) async => true,
+        clock: () => fixedNow,
+      );
+      addTearDown(localScheduler.dispose);
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(localScheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-privacy-editor'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<Activity>(
+                        builder: (_) =>
+                            ActivityEditorScreen(activityId: act.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Edit'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Toggle false -> true and save.
+      await tester.tap(find.byKey(const Key('open-privacy-editor')));
+      await tester.pumpAndSettle();
+      final privacySwitch = find.byKey(const Key('activity-privacy-switch'));
+      await tester.ensureVisible(privacySwitch);
+      await tester.tap(privacySwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final privateStored = (await t.activities.get(act.id))!;
+      expect(privateStored.isPrivate, isTrue);
+      expect(privateStored.followUpReminderUtc, reminderUtc);
+      expect(recordingPlugin.scheduledCalls, hasLength(1));
+      final firstCall = recordingPlugin.scheduledCalls.single;
+      expect(firstCall.id, followUpNotificationId(act.id));
+      expect(firstCall.title, 'Follow-up reminder');
+      expect(
+        firstCall.body,
+        'You have a follow-up due. Open Attenlume to see it.',
+      );
+      expect(
+        decodeFollowUpPayload(firstCall.payload),
+        FollowUpNotificationTap(conferenceId: conf.id, activityId: act.id),
+      );
+      expect(
+        firstCall.notificationDetails.android?.visibility,
+        NotificationVisibility.private,
+      );
+
+      // Re-open, toggle true -> false and save.
+      await tester.tap(find.byKey(const Key('open-privacy-editor')));
+      await tester.pumpAndSettle();
+      final privacySwitchAgain = find.byKey(
+        const Key('activity-privacy-switch'),
+      );
+      await tester.ensureVisible(privacySwitchAgain);
+      await tester.tap(privacySwitchAgain);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final publicStored = (await t.activities.get(act.id))!;
+      expect(publicStored.isPrivate, isFalse);
+      expect(publicStored.followUpReminderUtc, reminderUtc);
+      expect(recordingPlugin.scheduledCalls, hasLength(2));
+      final secondCall = recordingPlugin.scheduledCalls.last;
+      expect(secondCall.id, followUpNotificationId(act.id));
+      expect(secondCall.title, 'Follow up: Sam Sample');
+      expect(secondCall.body, 'Share contract terms');
+      expect(
+        decodeFollowUpPayload(secondCall.payload),
+        FollowUpNotificationTap(conferenceId: conf.id, activityId: act.id),
+      );
+      expect(
+        secondCall.notificationDetails.android?.visibility,
+        NotificationVisibility.private,
+      );
     },
   );
 }

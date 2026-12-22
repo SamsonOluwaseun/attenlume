@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:attenlume/data/local_database/app_database.dart';
 import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/domain/models/activity.dart';
@@ -7,6 +8,7 @@ import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_coordinator.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_scheduler.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../fixtures/fixtures.dart';
@@ -580,5 +582,54 @@ void main() {
     );
     expect(scheduler.scheduled, isEmpty);
     expect(scheduler.cancelled, [activeAct.id]);
+  });
+
+  test('P3-05 FR-ACT-08 syncActivityAfterEdit reschedules with updated privacy state in both directions', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      contactName: 'Sam Sample',
+      followUpText: 'Send summary',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+
+    await t.activities.update(
+      act.id,
+      const ActivitiesCompanion(isPrivate: Value(true)),
+    );
+    final updated = (await t.activities.get(act.id))!;
+    await coordinator.syncActivityAfterEdit(updated, requestPermission: false);
+
+    expect(scheduler.scheduled, hasLength(1));
+    expect(scheduler.scheduled.single.$1.isPrivate, isTrue);
+    expect(scheduler.scheduled.single.$2, isFalse);
+    expect(
+      followUpNotificationTitle(scheduler.scheduled.single.$1),
+      'Follow-up reminder',
+    );
+    expect(
+      followUpNotificationBody(scheduler.scheduled.single.$1),
+      'You have a follow-up due. Open Attenlume to see it.',
+    );
+
+    scheduler.clearLog();
+    await t.activities.update(
+      act.id,
+      const ActivitiesCompanion(isPrivate: Value(false)),
+    );
+    final reopened = (await t.activities.get(act.id))!;
+    await coordinator.syncActivityAfterEdit(reopened, requestPermission: false);
+
+    expect(scheduler.scheduled, hasLength(1));
+    expect(scheduler.scheduled.single.$1.isPrivate, isFalse);
+    expect(
+      followUpNotificationTitle(scheduler.scheduled.single.$1),
+      'Follow up: Sam Sample',
+    );
+    expect(
+      followUpNotificationBody(scheduler.scheduled.single.$1),
+      'Send summary',
+    );
   });
 }
