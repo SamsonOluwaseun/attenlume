@@ -1,7 +1,7 @@
 import 'package:attenlume/data/local_database/builtin_activity_types.dart';
 import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/enums.dart';
-import 'package:attenlume/domain/services/device_timezone.dart';
+import 'package:attenlume/domain/services/activity_title.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_scheduler.dart';
 import 'package:attenlume/platform/notifications/local_follow_up_reminder_scheduler.dart';
@@ -65,6 +65,7 @@ class _FakeNotificationsPlugin extends Fake
           String? title,
           String? body,
           String? payload,
+          DateTimeComponents? matchDateTimeComponents,
         })
       >[];
   final cancelledIds = <int>[];
@@ -111,6 +112,7 @@ class _FakeNotificationsPlugin extends Fake
       title: title,
       body: body,
       payload: payload,
+      matchDateTimeComponents: matchDateTimeComponents,
     ));
   }
 
@@ -121,22 +123,6 @@ class _FakeNotificationsPlugin extends Fake
       throw PlatformException(code: 'denied');
     }
   }
-}
-
-class _FixedTimezoneService extends DeviceTimezoneService {
-  const _FixedTimezoneService();
-
-  @override
-  Future<String> detectTimezone() async => 'Europe/London';
-}
-
-class _MutableTimezoneService extends DeviceTimezoneService {
-  _MutableTimezoneService(this.current);
-
-  String current;
-
-  @override
-  Future<String> detectTimezone() async => current;
 }
 
 Activity _activity(String id, {required DateTime reminderUtc}) {
@@ -170,7 +156,6 @@ void main() {
     final now = DateTime.utc(2026, 11, 4, 10, 0);
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async => permitted,
       clock: () => now,
     );
@@ -214,7 +199,6 @@ void main() {
     final plugin = _FakeNotificationsPlugin()..throwOnCancel = true;
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async => false,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
@@ -235,7 +219,6 @@ void main() {
     var now = DateTime.utc(2026, 11, 4, 10, 0);
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async {
         // Simulate the permission dialog being left open past the reminder time.
         now = DateTime.utc(2026, 11, 4, 10, 2);
@@ -260,7 +243,6 @@ void main() {
     var permissionPrompted = false;
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async {
         permissionPrompted = true;
         return true;
@@ -288,7 +270,6 @@ void main() {
       final requestFlags = <bool>[];
       final scheduler = LocalFollowUpReminderScheduler(
         plugin: plugin,
-        timezoneService: const _FixedTimezoneService(),
         permissionCheck: ({required requestPermission}) async {
           requestFlags.add(requestPermission);
           return permitted;
@@ -304,45 +285,47 @@ void main() {
     },
   );
 
-  test('P3-05 FR-ACT-08 schedule picks up changed device timezone on subsequent reschedule', () async {
+  test('P3-05 FR-ACT-08 schedule keeps UTC TZDateTime when device local timezone changes', () async {
+    ensureTimeZonesLoaded();
+    final previousLocal = tz.local;
+    addTearDown(() => tz.setLocalLocation(previousLocal));
+
     final plugin = _FakeNotificationsPlugin();
-    final tzService = _MutableTimezoneService('America/New_York');
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: tzService,
       permissionCheck: ({required requestPermission}) async => true,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
     addTearDown(scheduler.dispose);
 
-    final act = _activity(
-      'act-tz',
-      reminderUtc: DateTime.utc(2026, 11, 5, 14, 0),
-    );
+    final targetUtc = DateTime.utc(2026, 11, 5, 14, 0);
+    final act = _activity('act-tz', reminderUtc: targetUtc);
 
+    tz.setLocalLocation(tz.getLocation('America/New_York'));
     final firstStatus = await scheduler.schedule(act);
     expect(firstStatus, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls.last.scheduledDate.isUtc, isTrue);
+    expect(plugin.scheduledCalls.last.scheduledDate.location, tz.UTC);
     expect(
-      plugin.scheduledCalls.last.scheduledDate.location.name,
-      'America/New_York',
+      plugin.scheduledCalls.last.scheduledDate.isAtSameMomentAs(targetUtc),
+      isTrue,
     );
-    expect(tz.local.name, 'America/New_York');
 
-    tzService.current = 'Asia/Tokyo';
+    tz.setLocalLocation(tz.getLocation('Asia/Tokyo'));
     final secondStatus = await scheduler.schedule(act);
     expect(secondStatus, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls.last.scheduledDate.isUtc, isTrue);
+    expect(plugin.scheduledCalls.last.scheduledDate.location, tz.UTC);
     expect(
-      plugin.scheduledCalls.last.scheduledDate.location.name,
-      'Asia/Tokyo',
+      plugin.scheduledCalls.last.scheduledDate.isAtSameMomentAs(targetUtc),
+      isTrue,
     );
-    expect(tz.local.name, 'Asia/Tokyo');
   });
 
   test('P3-05 FR-ACT-08 schedule cancels old notification when replacement zonedSchedule throws', () async {
     final plugin = _FakeNotificationsPlugin();
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async => true,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
@@ -393,7 +376,6 @@ void main() {
     final plugin = _FakeNotificationsPlugin();
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async => true,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
@@ -432,7 +414,6 @@ void main() {
     ];
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       permissionCheck: ({required requestPermission}) async => true,
       androidChannelsCheck: () async => channels,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
@@ -479,7 +460,6 @@ void main() {
       List<AndroidNotificationChannel>? channels = const [];
       final scheduler = LocalFollowUpReminderScheduler(
         plugin: plugin,
-        timezoneService: const _FixedTimezoneService(),
         permissionCheck: ({required requestPermission}) async => true,
         androidChannelsCheck: () async => channels,
         clock: () => DateTime.utc(2026, 11, 4, 10, 0),
@@ -529,7 +509,6 @@ void main() {
     final plugin = _FakeNotificationsPlugin()..androidPlugin = android;
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       isAndroid: true,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
@@ -617,7 +596,6 @@ void main() {
     final plugin = _FakeNotificationsPlugin()..androidPlugin = android;
     final scheduler = LocalFollowUpReminderScheduler(
       plugin: plugin,
-      timezoneService: const _FixedTimezoneService(),
       isAndroid: true,
       clock: () => DateTime.utc(2026, 11, 4, 10, 0),
     );
@@ -632,5 +610,45 @@ void main() {
       ReminderScheduleStatus.scheduled,
     );
     expect(plugin.scheduledCalls, hasLength(1));
+  });
+
+  test('P3-05 FR-ACT-08 schedule passes UTC TZDateTime across Europe/London DST overlap', () async {
+    ensureTimeZonesLoaded();
+    final previousLocal = tz.local;
+    tz.setLocalLocation(tz.getLocation('Europe/London'));
+    addTearDown(() => tz.setLocalLocation(previousLocal));
+
+    final plugin = _FakeNotificationsPlugin();
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 10, 24, 12, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    // 2026-10-25T01:30:00Z is the second 01:30 in Europe/London (after the
+    // autumn clock change back to GMT).
+    final targetUtc = DateTime.utc(2026, 10, 25, 1, 30);
+    final status = await scheduler.schedule(
+      _activity('act-dst-overlap', reminderUtc: targetUtc),
+      requestPermission: true,
+    );
+
+    expect(status, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls, hasLength(1));
+    final call = plugin.scheduledCalls.single;
+    expect(call.matchDateTimeComponents, isNull);
+    expect(call.scheduledDate.isUtc, isTrue);
+    expect(call.scheduledDate.location, tz.UTC);
+    expect(call.scheduledDate.location.name, 'Etc/UTC');
+    expect(call.scheduledDate.timeZoneOffset, Duration.zero);
+    expect(call.scheduledDate.isAtSameMomentAs(targetUtc), isTrue);
+    expect(call.scheduledDate.year, 2026);
+    expect(call.scheduledDate.month, 10);
+    expect(call.scheduledDate.day, 25);
+    expect(call.scheduledDate.hour, 1);
+    expect(call.scheduledDate.minute, 30);
+    expect(call.scheduledDate.second, 0);
+    expect(call.scheduledDate.toIso8601String(), '2026-10-25T01:30:00.000Z');
   });
 }

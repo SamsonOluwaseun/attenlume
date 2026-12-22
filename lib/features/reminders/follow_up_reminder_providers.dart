@@ -63,9 +63,7 @@ final followUpReminderSchedulerProvider = Provider<FollowUpReminderScheduler>((
   // Windows stays list-only because flutter_local_notifications_windows
   // requires MSVC ATL (atlbase.h), which is not installed in this toolchain.
   if (Platform.isAndroid || Platform.isIOS) {
-    final scheduler = LocalFollowUpReminderScheduler(
-      timezoneService: ref.watch(deviceTimezoneServiceProvider),
-    );
+    final scheduler = LocalFollowUpReminderScheduler();
     ref.onDispose(scheduler.dispose);
     return scheduler;
   }

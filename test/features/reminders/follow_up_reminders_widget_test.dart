@@ -874,7 +874,6 @@ void main() {
       var permitted = true;
       final realScheduler = LocalFollowUpReminderScheduler(
         plugin: plugin,
-        timezoneService: tzService,
         permissionCheck: ({required requestPermission}) async => permitted,
         clock: () => fixedNow,
       );
@@ -928,9 +927,13 @@ void main() {
         'America/New_York',
       );
       expect(plugin.scheduledCalls, hasLength(1));
+      expect(plugin.scheduledCalls.single.scheduledDate.isUtc, isTrue);
+      expect(plugin.scheduledCalls.single.scheduledDate.location, tz.UTC);
       expect(
-        plugin.scheduledCalls.single.scheduledDate.location.name,
-        'America/New_York',
+        plugin.scheduledCalls.single.scheduledDate.isAtSameMomentAs(
+          DateTime.utc(2026, 11, 5, 14, 0),
+        ),
+        isTrue,
       );
 
       tzService.current = 'Asia/Tokyo';
@@ -944,11 +947,14 @@ void main() {
         'Asia/Tokyo',
       );
       expect(plugin.scheduledCalls, hasLength(2));
+      expect(plugin.scheduledCalls.last.scheduledDate.isUtc, isTrue);
+      expect(plugin.scheduledCalls.last.scheduledDate.location, tz.UTC);
       expect(
-        plugin.scheduledCalls.last.scheduledDate.location.name,
-        'Asia/Tokyo',
+        plugin.scheduledCalls.last.scheduledDate.isAtSameMomentAs(
+          DateTime.utc(2026, 11, 5, 14, 0),
+        ),
+        isTrue,
       );
-      expect(tz.local.name, 'Asia/Tokyo');
 
       // Timezone still refreshes on resume even when notifications are off.
       permitted = false;

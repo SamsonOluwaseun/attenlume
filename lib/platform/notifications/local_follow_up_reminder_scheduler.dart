@@ -17,14 +17,12 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../../domain/models/activity.dart';
 import '../../domain/services/activity_title.dart';
-import '../../domain/services/device_timezone.dart';
 import '../../domain/services/follow_up_reminder.dart';
 import '../../domain/services/follow_up_reminder_scheduler.dart';
 
 class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   LocalFollowUpReminderScheduler({
     FlutterLocalNotificationsPlugin? plugin,
-    this.timezoneService = const DeviceTimezoneService(),
     this._permissionCheck,
     this._androidChannelsCheck,
     this._isAndroid,
@@ -37,7 +35,6 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       'Reminders to follow up after conference conversations';
 
   final FlutterLocalNotificationsPlugin _plugin;
-  final DeviceTimezoneService timezoneService;
   final Future<bool> Function({required bool requestPermission})?
   _permissionCheck;
   final Future<List<AndroidNotificationChannel>?> Function()?
@@ -87,24 +84,6 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   @override
   Stream<FollowUpNotificationTap> get taps => _taps.stream;
-
-  Future<tz.Location> _configureLocalTimezone() async {
-    ensureTimeZonesLoaded();
-    String tzName;
-    try {
-      tzName = await timezoneService.detectTimezone();
-    } on Object {
-      tzName = DeviceTimezoneService.defaultFallbackTimezone;
-    }
-    tz.Location location;
-    try {
-      location = tz.getLocation(tzName);
-    } on tz.LocationNotFoundException {
-      location = tz.UTC;
-    }
-    tz.setLocalLocation(location);
-    return location;
-  }
 
   @override
   Future<void> initialize() async {
@@ -273,13 +252,16 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     if (!_initialized) return ReminderScheduleStatus.unsupported;
 
     try {
-      final location = await _configureLocalTimezone();
-      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), location);
-      tz.TZDateTime nowInLocal() => _clock != null
-          ? tz.TZDateTime.from(_clock().toUtc(), location)
-          : tz.TZDateTime.now(location);
+      ensureTimeZonesLoaded();
+      // Schedule one-off reminders in UTC so Android's wall-clock + zone
+      // reconstruction (and iOS UNCalendarNotificationTrigger components)
+      // cannot shift an hour early across a DST fall-back overlap.
+      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.UTC);
+      tz.TZDateTime nowUtc() => _clock != null
+          ? tz.TZDateTime.from(_clock().toUtc(), tz.UTC)
+          : tz.TZDateTime.now(tz.UTC);
 
-      if (!scheduledDate.isAfter(nowInLocal())) {
+      if (!scheduledDate.isAfter(nowUtc())) {
         await _bestEffortCancel(activity.id);
         return ReminderScheduleStatus.expired;
       }
@@ -294,7 +276,7 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         return ReminderScheduleStatus.permissionDenied;
       }
 
-      if (!scheduledDate.isAfter(nowInLocal())) {
+      if (!scheduledDate.isAfter(nowUtc())) {
         await _bestEffortCancel(activity.id);
         return ReminderScheduleStatus.expired;
       }
