@@ -392,12 +392,22 @@ final _opening = RegExp(
 );
 
 /// Only offers about the draft itself ("Let me know if you'd like changes",
-/// "Would you like me to refine this?"). A closing question to readers,
-/// such as "Would you like to see this in your industry?", stays.
-final _closing = RegExp(
-  r"^\s*(let me know if (you('d| would) like|you want|i should|there'?s anything|anything)\b|i hope this (helps|works|is)\b|feel free to (let me know|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
+/// "Would you like me to refine this?"): a short line that opens like an
+/// offer AND is about revising the draft. An invitation to readers, such
+/// as "Let me know if you want to collaborate on these ideas." or "Would
+/// you like to see this in your industry?", stays (Codex review round 11).
+final _closingStart = RegExp(
+  r"^\s*(let me know if\b|i hope this (helps|works)\b|feel free to\b|(would you like|do you want) me to\b|if you('d| would) like\b)",
   caseSensitive: false,
 );
+final _aboutDraft = RegExp(
+  r'\b(th(is|e) (draft|post|briefing|outline|blog|article|version|write-?up|text|wording|tone)|changes|edits|adjustments|tweaks|revisions|refine|revise|shorten|lengthen|expand|rewrite|reword|adjust|anything else)\b|^\s*i hope this (helps|works)[.!]*\s*$',
+  caseSensitive: false,
+);
+bool _isClosing(String line) =>
+    line.length <= 160 &&
+    _closingStart.hasMatch(line) &&
+    _aboutDraft.hasMatch(line);
 final _placeholder = RegExp(
   r'^\s*[-–—]*\s*\[(your name|name)\]\s*$',
   caseSensitive: false,
@@ -427,7 +437,7 @@ String cleanWritingAnswer(String answer) {
     trimEnds();
   }
   while (lines.isNotEmpty &&
-      (_closing.hasMatch(lines.last) || _placeholder.hasMatch(lines.last))) {
+      (_isClosing(lines.last) || _placeholder.hasMatch(lines.last))) {
     lines.removeLast();
     trimEnds();
   }

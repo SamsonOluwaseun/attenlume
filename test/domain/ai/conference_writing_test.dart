@@ -225,6 +225,15 @@ void main() {
           "Here's what I learned at the conference:\n\nSmaller teams win.\n\n"
           'Feel free to ask questions about our approach.';
       expect(cleanWritingAnswer(writing), writing);
+      // An invitation to readers is writing, not chatter (round 11).
+      const invite =
+          'Smaller teams win.\n\nLet me know if you want to collaborate on '
+          'these ideas.';
+      expect(cleanWritingAnswer(invite), invite);
+      expect(
+        cleanWritingAnswer('Smaller teams win.\n\nI hope this helps!'),
+        'Smaller teams win.',
+      );
       expect(
         cleanWritingAnswer(
           "Sure, here's the briefing:\n\nSmaller teams win.\n\n"

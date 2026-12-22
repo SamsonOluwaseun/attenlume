@@ -502,8 +502,32 @@ class _ConferenceWritingScreenState
 
   List<Widget> _actionRows(ThemeData theme) {
     if (_running) return const [];
+    final canWrite = _unavailable == null && _material!.sources.isNotEmpty;
+    // A saved draft that cannot be read is reported whether or not writing
+    // is available (Codex review round 11).
+    final unreadable = [
+      if (_draftUnreadable)
+        Padding(
+          padding: const EdgeInsets.only(bottom: TokenSpace.space2),
+          child: Text(
+            [
+              'The saved draft could not be read.',
+              if (_unsaved.containsKey(_kind))
+                'Your unsaved changes are kept and come back when it can be '
+                    'read.',
+              if (canWrite)
+                _unsaved.containsKey(_kind)
+                    ? 'Writing a new one replaces both.'
+                    : 'Writing a new one replaces it.',
+            ].join(' '),
+            key: const Key('writing-unreadable'),
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+    ];
     if (_unavailable case final reason?) {
       return [
+        ...unreadable,
         Text(
           reason,
           key: const Key('writing-unavailable'),
@@ -511,22 +535,9 @@ class _ConferenceWritingScreenState
         ),
       ];
     }
-    if (_material!.sources.isEmpty) return const [];
+    if (!canWrite) return unreadable;
     return [
-      if (_draftUnreadable)
-        Padding(
-          padding: const EdgeInsets.only(bottom: TokenSpace.space2),
-          child: Text(
-            _unsaved.containsKey(_kind)
-                ? 'The saved draft could not be read. Your unsaved changes '
-                      'are kept and come back when it can be read. Writing a '
-                      'new one replaces both.'
-                : 'The saved draft could not be read. Writing a new one '
-                      'replaces it.',
-            key: const Key('writing-unreadable'),
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
+      ...unreadable,
       Align(
         alignment: AlignmentDirectional.centerStart,
         child: FilledButton.icon(

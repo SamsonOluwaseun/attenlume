@@ -671,6 +671,15 @@ void main() {
     expect(find.textContaining('could not be checked'), findsOneWidget);
   });
 
+  testWidgets('P3-03 an unreadable draft is reported even when writing is '
+      'off (Codex review round 11)', (tester) async {
+    store.failLoad.add(WritingKind.briefing);
+    await pump(tester);
+    expect(find.byKey(const Key('writing-unavailable')), findsOneWidget);
+    expect(find.byKey(const Key('writing-unreadable')), findsOneWidget);
+    expect(find.textContaining('Writing a new one'), findsNothing);
+  });
+
   testWidgets('P3-03 Stop keeps the old draft and saves nothing', (
     tester,
   ) async {
