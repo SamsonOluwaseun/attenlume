@@ -86,12 +86,27 @@ class WritingStore {
     final file = _file(draft.conferenceId, draft.kind);
     await _locked(file, () async {
       await _checkDirectories(draft.conferenceId);
-      final temp = File('${file.path}.tmp-$pid-${_temporaryId++}');
+      // The temporary file is created exclusively, so a link or file already
+      // at that name is never followed or truncated; a collision moves on to
+      // the next name, and only a file this save created is cleaned up.
+      File? temp;
+      for (var attempt = 0; temp == null; attempt++) {
+        final candidate = File('${file.path}.tmp-$pid-${_temporaryId++}');
+        try {
+          await candidate.create(exclusive: true);
+          temp = candidate;
+        } on FileSystemException {
+          if (attempt >= 9) rethrow;
+        }
+      }
       try {
         await temp.writeAsBytes(bytes, flush: true);
         await temp.rename(file.path);
       } finally {
-        if (await temp.exists()) await temp.delete();
+        if (await FileSystemEntity.type(temp.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          await temp.delete();
+        }
       }
     });
   }

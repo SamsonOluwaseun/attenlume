@@ -52,6 +52,31 @@ void main() {
     expect(names, ['linkedin.json']);
   });
 
+  test('P3-03 a file already at a temporary name is never written '
+      'through or removed: the save moves to the next name (Codex review '
+      'round 7)', () async {
+    final folder = Directory(
+      p.join(media.path, 'conferences', 'conf-1', 'writing'),
+    )..createSync(recursive: true);
+    // Squat every name the next few saves could pick.
+    final squatted = <File>[];
+    for (var i = 0; i < 400; i++) {
+      final f = File(p.join(folder.path, 'blog.json.tmp-$pid-$i'))
+        ..writeAsStringSync('keep');
+      squatted.add(f);
+    }
+    for (var round = 0; round < 3; round++) {
+      try {
+        await store.save(draft(WritingKind.blog, text: 'Round $round'));
+      } on FileSystemException {
+        // Ten names in a row were taken: the save gives up, touching none.
+      }
+    }
+    for (final f in squatted) {
+      expect(f.readAsStringSync(), 'keep');
+    }
+  });
+
   test('P3-03 an unreadable draft throws FormatException; saving replaces '
       'it', () async {
     final folder = Directory(

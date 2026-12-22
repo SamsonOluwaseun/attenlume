@@ -47,9 +47,15 @@ class _MemoryStore extends WritingStore {
   /// When set, [load] waits for it.
   Completer<void>? loadGate;
 
+  /// Kinds whose saved draft cannot be read for now.
+  final failLoad = <WritingKind>{};
+
   @override
   Future<WritingDraft?> load(String conferenceId, WritingKind kind) async {
     await loadGate?.future;
+    if (failLoad.contains(kind)) {
+      throw const FormatException('Saved draft is unreadable');
+    }
     return drafts[kind];
   }
 
@@ -388,6 +394,30 @@ void main() {
     expect(find.text('Mine'), findsOneWidget);
     expect(enabled(tester, 'writing-save'), isTrue);
     expect(store.drafts[WritingKind.briefing]!.text, 'Old');
+  });
+
+  testWidgets('P3-03 unsaved edits are kept when the saved draft briefly '
+      'cannot be read, and come back once it can (Codex review round 7)', (
+    tester,
+  ) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    store.failLoad.add(WritingKind.briefing);
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('unsaved changes are kept'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    store.failLoad.clear();
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    expect(find.text('Mine'), findsOneWidget);
+    expect(enabled(tester, 'writing-save'), isTrue);
   });
 
   testWidgets('P3-03 quick switching keeps unsaved edits: only the newest '

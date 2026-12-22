@@ -138,8 +138,10 @@ class _ConferenceWritingScreenState
       _draftLoading = false;
       _draft = draft;
       _draftUnreadable = unreadable;
-      // Edits made before switching away come back, still unsaved.
-      _text.text = _unsaved.remove(kind) ?? draft?.text ?? '';
+      // Edits made before switching away come back, still unsaved. If the
+      // saved draft cannot be read they stay cached, not dropped, until a
+      // later load succeeds or a new draft is written.
+      _text.text = unreadable ? '' : _unsaved.remove(kind) ?? draft?.text ?? '';
     });
   }
 
@@ -448,8 +450,13 @@ class _ConferenceWritingScreenState
         Padding(
           padding: const EdgeInsets.only(bottom: TokenSpace.space2),
           child: Text(
-            'The saved draft could not be read. Writing a new one replaces '
-            'it.',
+            _unsaved.containsKey(_kind)
+                ? 'The saved draft could not be read. Your unsaved changes '
+                      'are kept and come back when it can be read. Writing a '
+                      'new one replaces both.'
+                : 'The saved draft could not be read. Writing a new one '
+                      'replaces it.',
+            key: const Key('writing-unreadable'),
             style: theme.textTheme.bodyMedium,
           ),
         ),
