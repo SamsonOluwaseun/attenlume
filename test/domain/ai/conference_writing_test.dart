@@ -291,6 +291,11 @@ void main() {
         'Smaller teams win.\n\nLet me know if these changes have affected '
             'your team.',
         'Smaller teams win.\n\nWould you like to see this in your industry?',
+        // Round 19: a real question to readers, naming no draft.
+        'Smaller teams win.\n\nShould I change how I measure customer '
+            'retention?',
+        'Smaller teams win.\n\nWould you like me to add you to the '
+            'speaker list?',
         // Round 13: an offer to readers, not to revise the draft.
         'Smaller teams win.\n\nLet me know if you want me to share my '
             'slides.',

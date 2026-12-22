@@ -427,20 +427,36 @@ final _opening = RegExp(
   caseSensitive: false,
 );
 
+/// A revising verb aimed at the draft itself: "shorten it", "make this
+/// more formal", "change the tone". "Should I change how I measure
+/// customer retention?" names no draft, so it stays (Codex review round 19).
+const _reviseDraft =
+    r'(refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|'
+    r'edit|tweak|make|tailor|polish) (it|this|that|the (draft|post|briefing|'
+    r'outline|blog|article|text|wording|tone|piece|version))\b';
+
 /// Whole offers to revise the draft, phrased as an assistant speaks to its
 /// user. "Let me know if these changes have affected your team." and
 /// "Let me know if you want to collaborate on these ideas." stay.
 final _closings = [
   RegExp(
-    r"^\s*(let me know|feel free to let me know|just let me know) if (you('d| would) like any (changes|edits|adjustments|tweaks|revisions)\b|you('d| would) like me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b|you want me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b|there'?s anything else\b)",
+    r'^\s*(let me know|feel free to let me know|just let me know) if '
+    r"(you('d| would) like any (changes|edits|adjustments|tweaks|revisions)\b"
+    r"|you('d| would) like me to "
+    '$_reviseDraft'
+    r'|you want me to '
+    '$_reviseDraft'
+    r"|there'?s anything else\b)",
     caseSensitive: false,
   ),
   RegExp(
-    r'^\s*(would you like|do you want) me to (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b',
+    r'^\s*(would you like|do you want) me to '
+    '$_reviseDraft',
     caseSensitive: false,
   ),
   RegExp(
-    r'^\s*(shall|should) i (refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|edit|tweak|make|add|remove|tailor)\b',
+    r'^\s*(shall|should) i '
+    '$_reviseDraft',
     caseSensitive: false,
   ),
   RegExp(
