@@ -441,6 +441,10 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
                 ),
               ),
             );
+          case ReminderScheduleStatus.queued:
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text(followUpQueuedReminderMessage)),
+            );
           case ReminderScheduleStatus.scheduled:
           case null:
             break;

@@ -1888,4 +1888,176 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityDetailSheet reports queued status when reminder falls outside cap and keeps it in Follow-ups list',
+    (tester) async {
+      final conf = await t.conference();
+      final earlier = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Earlier chat',
+        followUpText: 'Earlier action',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      final target = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Later chat',
+        followUpText: 'Later action',
+      );
+      final targetSummary = (await t.activities.getSummary(target.id))!;
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+            followUpMaxScheduledRemindersProvider.overrideWithValue(1),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ActivityDetailSheet(
+                summary: targetSummary,
+                timezone: 'Europe/London',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.pumpAndSettle();
+      await tester.tap(remindButton);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('reminder-preset-three-days')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Saved. It will be scheduled closer to the time.'),
+        findsOneWidget,
+      );
+      final stored = (await t.activities.get(target.id))!;
+      expect(stored.followUpReminderUtc, DateTime.utc(2026, 11, 7, 9, 0));
+      expect(scheduler.scheduled.map((a) => a.id), [earlier.id]);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen reports queued status when edited reminder falls outside cap',
+    (tester) async {
+      final conf = await t.conference();
+      final earlier = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Earlier chat',
+        followUpText: 'Earlier action',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+            followUpMaxScheduledRemindersProvider.overrideWithValue(1),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-queued-editor'),
+                  onPressed: () {
+                    Navigator.of(context).push<Activity>(
+                      MaterialPageRoute<Activity>(
+                        builder: (_) =>
+                            ActivityEditorScreen(conferenceId: conf.id),
+                      ),
+                    );
+                  },
+                  child: const Text('New'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-queued-editor')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-title-field')),
+        'Queued chat',
+      );
+      final followUpField = find.byKey(const Key('activity-follow-up-field'));
+      await tester.ensureVisible(followUpField);
+      await tester.enterText(followUpField, 'Queued follow-up');
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.tap(remindButton);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('reminder-preset-three-days')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Saved. It will be scheduled closer to the time.'),
+        findsOneWidget,
+      );
+      final all = await t.activities.listForConference(conf.id);
+      final created = all.singleWhere((a) => a.title == 'Queued chat');
+      expect(created.followUpReminderUtc, DateTime.utc(2026, 11, 7, 9, 0));
+      expect(scheduler.scheduled.map((a) => a.id), [earlier.id]);
+    },
+  );
 }

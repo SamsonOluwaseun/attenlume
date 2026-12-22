@@ -99,4 +99,36 @@ void main() {
       expect(inArchived, hasLength(1));
     },
   );
+
+  test(
+    'P3-05 FR-ACT-08 listPendingReminders orders earliest reminder first',
+    () async {
+      final conf = await t.conference();
+      final third = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        followUpText: 'Third',
+        followUpReminderUtc: DateTime.utc(2026, 11, 12, 9, 0),
+      );
+      final first = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        followUpText: 'First',
+        followUpReminderUtc: DateTime.utc(2026, 11, 10, 9, 0),
+      );
+      final second = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        followUpText: 'Second',
+        followUpReminderUtc: DateTime.utc(2026, 11, 11, 9, 0),
+      );
+
+      final pending = await t.activities.listPendingReminders();
+      expect(pending.map((a) => a.id).toList(), [
+        first.id,
+        second.id,
+        third.id,
+      ]);
+    },
+  );
 }

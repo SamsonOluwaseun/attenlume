@@ -172,6 +172,12 @@ String followUpSavedWithoutAlertMessage({
   return 'Reminder saved, but no alert will be shown.';
 }
 
+/// Plain British English message shown when a reminder is saved outside the
+/// platform's pending notification cap and will be scheduled closer to the
+/// time.
+const followUpQueuedReminderMessage =
+    'Saved. It will be scheduled closer to the time.';
+
 /// Classifies [activity] into due/overdue, upcoming, or no reminder.
 FollowUpBucket followUpBucketFor(Activity activity, DateTime nowUtc) {
   final reminder = activity.followUpReminderUtc;

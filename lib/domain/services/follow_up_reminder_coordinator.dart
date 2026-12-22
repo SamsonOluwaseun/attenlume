@@ -4,6 +4,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import '../../data/repositories/activity_repository.dart';
 import '../../data/repositories/conference_repository.dart';
@@ -18,14 +19,41 @@ class FollowUpReminderCoordinator {
     required this.conferences,
     required this.scheduler,
     this.clock = systemUtcClock,
-  });
+    int? maxScheduledReminders,
+  }) : assert(
+         maxScheduledReminders == null || maxScheduledReminders >= 0,
+         'maxScheduledReminders must be non-negative',
+       ),
+       maxScheduledReminders =
+           maxScheduledReminders ?? defaultMaxScheduledReminders();
+
+  /// Pending notification cap on iOS (headroom of 4 below iOS's 64-item
+  /// UNUserNotificationCenter limit).
+  static const int iosMaxScheduledReminders = 60;
+
+  /// Pending notification cap on Android (headroom of 100 below Android
+  /// AlarmManager's 500 alarms-per-UID limit).
+  static const int androidMaxScheduledReminders = 400;
+
+  /// Platform default cap for concurrently scheduled OS reminders, or `null`
+  /// on desktop platforms without a small OS queue ceiling.
+  static int? defaultMaxScheduledReminders({bool? isIOS, bool? isAndroid}) {
+    if (isIOS ?? Platform.isIOS) return iosMaxScheduledReminders;
+    if (isAndroid ?? Platform.isAndroid) {
+      return androidMaxScheduledReminders;
+    }
+    return null;
+  }
 
   final ActivityRepository activities;
   final ConferenceRepository conferences;
   final FollowUpReminderScheduler scheduler;
   final UtcClock clock;
+  final int? maxScheduledReminders;
 
   Future<void> _pending = Future<void>.value();
+  final Set<String> _knownScheduledIds = <String>{};
+  bool _hasReconciledOnce = false;
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
     final previous = _pending;
@@ -41,6 +69,16 @@ class FollowUpReminderCoordinator {
     }();
   }
 
+  static int _compareReminderOrder(Activity a, Activity b) {
+    final byTime = a.followUpReminderUtc!.toUtc().compareTo(
+      b.followUpReminderUtc!.toUtc(),
+    );
+    if (byTime != 0) return byTime;
+    final byCreated = a.createdAt.toUtc().compareTo(b.createdAt.toUtc());
+    if (byCreated != 0) return byCreated;
+    return a.id.compareTo(b.id);
+  }
+
   bool _shouldSchedule(Activity activity, {required bool conferenceArchived}) {
     if (conferenceArchived) return false;
     if (activity.followUpDone) return false;
@@ -50,9 +88,207 @@ class FollowUpReminderCoordinator {
     return reminder.toUtc().isAfter(clock().toUtc());
   }
 
+  Future<_ReconcileResult> _reconcile({
+    String? targetActivityId,
+    bool requestPermissionForTarget = false,
+    Set<String> forceRescheduleIds = const {},
+    Set<String> excludeActivityIds = const {},
+    Set<String> excludeConferenceIds = const {},
+    bool forceRescheduleAll = false,
+    bool cancelAllOverflow = false,
+  }) async {
+    final pending = await activities.listPendingReminders();
+    final nowUtc = clock().toUtc();
+    final conferenceArchivedCache = <String, bool?>{};
+
+    final eligible = <Activity>[];
+    for (final item in pending) {
+      if (excludeActivityIds.contains(item.id) ||
+          excludeConferenceIds.contains(item.conferenceId)) {
+        continue;
+      }
+      final bool? archived;
+      if (conferenceArchivedCache.containsKey(item.conferenceId)) {
+        archived = conferenceArchivedCache[item.conferenceId];
+      } else {
+        final conference = await conferences.get(item.conferenceId);
+        archived = conference?.isArchived;
+        conferenceArchivedCache[item.conferenceId] = archived;
+      }
+      if (archived == null || archived) continue;
+      if (item.followUpDone || !hasFollowUpAction(item)) continue;
+      final reminder = item.followUpReminderUtc;
+      if (reminder == null || !reminder.toUtc().isAfter(nowUtc)) continue;
+      eligible.add(item);
+    }
+
+    eligible.sort(_compareReminderOrder);
+
+    final cap = maxScheduledReminders;
+    final List<Activity> initialWindow;
+    final List<Activity> initialOverflow;
+    if (cap == null || eligible.length <= cap) {
+      initialWindow = eligible;
+      initialOverflow = const <Activity>[];
+    } else {
+      initialWindow = eligible.sublist(0, cap);
+      initialOverflow = eligible.sublist(cap);
+    }
+    final initialWindowIds = <String>{
+      for (final item in initialWindow) item.id,
+    };
+
+    // Cancel displaced and overflow notifications before scheduling new ones
+    // so we never transiently exceed the platform's pending notification limit.
+    final shouldCancelAllOverflow = cancelAllOverflow || !_hasReconciledOnce;
+    final idsToCancel = <String>{
+      for (final id in _knownScheduledIds)
+        if (!initialWindowIds.contains(id)) id,
+      if (shouldCancelAllOverflow)
+        for (final item in initialOverflow) item.id,
+      if (targetActivityId != null &&
+          !initialWindowIds.contains(targetActivityId))
+        targetActivityId,
+    };
+    for (final id in idsToCancel) {
+      await scheduler.cancel(id);
+      _knownScheduledIds.remove(id);
+    }
+
+    var scheduledCount = 0;
+    var filledSlots = 0;
+    ReminderScheduleStatus? targetStatus;
+    var sawPermissionDenied = false;
+    var sawUnsupported = false;
+    var stopNonTargetScheduling = false;
+
+    Future<void> processCandidate(
+      Activity candidate, {
+      required bool isTarget,
+    }) async {
+      final needsSchedule =
+          forceRescheduleAll ||
+          isTarget ||
+          forceRescheduleIds.contains(candidate.id) ||
+          !_knownScheduledIds.contains(candidate.id);
+      if (!needsSchedule) {
+        filledSlots++;
+        return;
+      }
+
+      final current = await activities.get(candidate.id);
+      if (current == null ||
+          excludeActivityIds.contains(current.id) ||
+          excludeConferenceIds.contains(current.conferenceId)) {
+        _knownScheduledIds.remove(candidate.id);
+        return;
+      }
+      final conference = await conferences.get(current.conferenceId);
+      if (conference == null ||
+          !_shouldSchedule(
+            current,
+            conferenceArchived: conference.isArchived,
+          )) {
+        _knownScheduledIds.remove(candidate.id);
+        return;
+      }
+
+      final status = await scheduler.schedule(
+        current,
+        requestPermission: isTarget && requestPermissionForTarget,
+      );
+      if (isTarget) {
+        targetStatus = status;
+      }
+      if (status == ReminderScheduleStatus.scheduled) {
+        _knownScheduledIds.add(current.id);
+        scheduledCount++;
+        filledSlots++;
+      } else {
+        _knownScheduledIds.remove(current.id);
+        if (status == ReminderScheduleStatus.permissionDenied) {
+          sawPermissionDenied = true;
+          if (!forceRescheduleAll) {
+            stopNonTargetScheduling = true;
+          }
+        } else if (status == ReminderScheduleStatus.unsupported) {
+          sawUnsupported = true;
+          if (!forceRescheduleAll) {
+            stopNonTargetScheduling = true;
+          }
+        }
+      }
+    }
+
+    Activity? targetCandidate;
+    if (targetActivityId != null &&
+        initialWindowIds.contains(targetActivityId)) {
+      for (final item in initialWindow) {
+        if (item.id == targetActivityId) {
+          targetCandidate = item;
+          break;
+        }
+      }
+    }
+    if (targetCandidate != null) {
+      await processCandidate(targetCandidate, isTarget: true);
+    }
+
+    for (final item in initialWindow) {
+      if (targetCandidate != null && item.id == targetCandidate.id) continue;
+      if (stopNonTargetScheduling) break;
+      await processCandidate(item, isTarget: false);
+    }
+
+    if (cap != null &&
+        !stopNonTargetScheduling &&
+        !sawPermissionDenied &&
+        !sawUnsupported) {
+      for (final item in initialOverflow) {
+        if (filledSlots >= cap || stopNonTargetScheduling) break;
+        await processCandidate(item, isTarget: item.id == targetActivityId);
+      }
+    }
+
+    _hasReconciledOnce = true;
+
+    ReminderScheduleStatus? resolvedTargetStatus;
+    if (targetActivityId != null) {
+      if (targetStatus != null) {
+        resolvedTargetStatus = targetStatus;
+      } else if (!initialWindowIds.contains(targetActivityId)) {
+        if (sawPermissionDenied) {
+          resolvedTargetStatus = ReminderScheduleStatus.permissionDenied;
+        } else if (sawUnsupported) {
+          resolvedTargetStatus = ReminderScheduleStatus.unsupported;
+        } else if (requestPermissionForTarget &&
+            await scheduler.hasPermission() == false) {
+          resolvedTargetStatus = ReminderScheduleStatus.permissionDenied;
+        } else {
+          resolvedTargetStatus = ReminderScheduleStatus.queued;
+        }
+      } else {
+        final fresh = await activities.get(targetActivityId);
+        if (fresh == null) {
+          resolvedTargetStatus = ReminderScheduleStatus.unsupported;
+        } else if (fresh.followUpReminderUtc != null &&
+            !fresh.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
+          resolvedTargetStatus = ReminderScheduleStatus.expired;
+        } else {
+          resolvedTargetStatus = ReminderScheduleStatus.savedWithoutAlert;
+        }
+      }
+    }
+
+    return _ReconcileResult(
+      scheduledCount: scheduledCount,
+      targetStatus: resolvedTargetStatus,
+    );
+  }
+
   /// Saves [reminderUtc] on [activityId] and schedules it if the activity is
-  /// eligible (non-archived conference, not done, non-blank follow-up action,
-  /// and in the future). Requests notification permission when scheduling.
+  /// eligible and falls within the platform's earliest-reminder cap. Requests
+  /// notification permission when scheduling.
   Future<ReminderScheduleStatus> setReminder(
     String activityId,
     DateTime reminderUtc,
@@ -62,10 +298,14 @@ class FollowUpReminderCoordinator {
     final activity = await activities.get(activityId);
     if (!utc.isAfter(clock().toUtc())) {
       await scheduler.cancel(activityId);
+      _knownScheduledIds.remove(activityId);
+      await _reconcile();
       return ReminderScheduleStatus.expired;
     }
     if (activity == null) {
       await scheduler.cancel(activityId);
+      _knownScheduledIds.remove(activityId);
+      await _reconcile();
       return ReminderScheduleStatus.unsupported;
     }
     final conference = await conferences.get(activity.conferenceId);
@@ -74,10 +314,14 @@ class FollowUpReminderCoordinator {
         activity.followUpDone ||
         !hasFollowUpAction(activity)) {
       await scheduler.cancel(activityId);
+      _knownScheduledIds.remove(activityId);
+      await _reconcile();
       return ReminderScheduleStatus.savedWithoutAlert;
     }
     if (!_shouldSchedule(activity, conferenceArchived: false)) {
       await scheduler.cancel(activityId);
+      _knownScheduledIds.remove(activityId);
+      await _reconcile();
       final savedReminder = activity.followUpReminderUtc;
       if (savedReminder != null &&
           !savedReminder.toUtc().isAfter(clock().toUtc())) {
@@ -85,34 +329,34 @@ class FollowUpReminderCoordinator {
       }
       return ReminderScheduleStatus.savedWithoutAlert;
     }
-    return scheduler.schedule(activity, requestPermission: true);
+    final result = await _reconcile(
+      targetActivityId: activityId,
+      requestPermissionForTarget: true,
+    );
+    return result.targetStatus ?? ReminderScheduleStatus.savedWithoutAlert;
   });
 
-  /// Removes the saved reminder time and cancels any scheduled notification.
+  /// Removes the saved reminder time, cancels any scheduled notification, and
+  /// promotes the next waiting reminder if one exists.
   Future<void> removeReminder(String activityId) => _synchronized(() async {
     await activities.setFollowUpReminder(activityId, null);
     await scheduler.cancel(activityId);
+    _knownScheduledIds.remove(activityId);
+    await _reconcile();
   });
 
-  /// Marks [activityId]'s follow-up done (cancelling its reminder) or reopens
-  /// it (rescheduling without prompting if the reminder is still in the future).
+  /// Marks [activityId]'s follow-up done (cancelling its reminder and
+  /// replenishing the window) or reopens it (reconciling without prompting).
   Future<void> markDone(String activityId, {bool done = true}) =>
       _synchronized(() async {
         await activities.markFollowUpDone(activityId, done: done);
         if (done) {
           await scheduler.cancel(activityId);
+          _knownScheduledIds.remove(activityId);
+          await _reconcile();
           return;
         }
-        final activity = await activities.get(activityId);
-        if (activity == null) return;
-        final conference = await conferences.get(activity.conferenceId);
-        if (conference != null &&
-            _shouldSchedule(
-              activity,
-              conferenceArchived: conference.isArchived,
-            )) {
-          await scheduler.schedule(activity, requestPermission: false);
-        }
+        await _reconcile(forceRescheduleIds: {activityId});
       });
 
   /// Syncs scheduling for an activity after it has been created or edited.
@@ -121,43 +365,62 @@ class FollowUpReminderCoordinator {
     bool requestPermission = false,
   }) => _synchronized(() async {
     final current = await activities.get(activity.id);
-    if (current == null) {
-      await scheduler.cancel(activity.id);
-      return null;
-    }
-    if (current.followUpReminderUtc == null ||
+    if (current == null ||
+        current.followUpReminderUtc == null ||
         current.followUpDone ||
         !hasFollowUpAction(current)) {
-      await scheduler.cancel(current.id);
+      await scheduler.cancel(activity.id);
+      _knownScheduledIds.remove(activity.id);
+      await _reconcile();
       return null;
     }
     if (!current.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
       await scheduler.cancel(current.id);
+      _knownScheduledIds.remove(current.id);
+      await _reconcile();
       return requestPermission ? ReminderScheduleStatus.expired : null;
     }
     final conference = await conferences.get(current.conferenceId);
     if (conference == null || conference.isArchived) {
       await scheduler.cancel(current.id);
+      _knownScheduledIds.remove(current.id);
+      await _reconcile();
       return requestPermission
           ? ReminderScheduleStatus.savedWithoutAlert
           : null;
     }
-    return scheduler.schedule(current, requestPermission: requestPermission);
+    final result = await _reconcile(
+      targetActivityId: current.id,
+      requestPermissionForTarget: requestPermission,
+    );
+    if (result.targetStatus == ReminderScheduleStatus.queued &&
+        !requestPermission) {
+      return null;
+    }
+    return result.targetStatus;
   });
 
-  /// Cancels the reminder for a deleted activity.
-  Future<void> onActivityDeleted(String activityId) =>
-      _synchronized(() => scheduler.cancel(activityId));
+  /// Cancels the reminder for a deleted activity and replenishes the window.
+  Future<void> onActivityDeleted(String activityId) => _synchronized(() async {
+    await scheduler.cancel(activityId);
+    _knownScheduledIds.remove(activityId);
+    await _reconcile(excludeActivityIds: {activityId});
+  });
 
-  /// Cancels reminders for every deleted activity ID in a conference.
+  /// Cancels reminders for every deleted activity ID in a conference and
+  /// replenishes the window.
   Future<void> onConferenceDeleted(Iterable<String> activityIds) =>
       _synchronized(() async {
-        for (final id in activityIds) {
+        final ids = activityIds.toSet();
+        for (final id in ids) {
           await scheduler.cancel(id);
+          _knownScheduledIds.remove(id);
         }
+        await _reconcile(excludeActivityIds: ids);
       });
 
-  /// Cancels all reminders belonging to an archived conference.
+  /// Cancels all reminders belonging to an archived conference and replenishes
+  /// the window from remaining active conferences.
   Future<void> onConferenceArchived(String conferenceId) =>
       _synchronized(() async {
         final items = await activities.listWithFollowUpReminderForConference(
@@ -165,58 +428,40 @@ class FollowUpReminderCoordinator {
         );
         for (final item in items) {
           await scheduler.cancel(item.id);
+          _knownScheduledIds.remove(item.id);
         }
+        await _reconcile(excludeConferenceIds: {conferenceId});
       });
 
-  /// Reschedules future, not-done reminders for a restored/unarchived or
-  /// freshly imported conference without prompting for permission.
-  Future<void> onConferenceRestored(String conferenceId) =>
-      _synchronized(() async {
-        final conference = await conferences.get(conferenceId);
-        if (conference == null || conference.isArchived) return;
-        final items = await activities.listWithFollowUpReminderForConference(
-          conferenceId,
-        );
-        for (final item in items) {
-          final current = await activities.get(item.id);
-          if (current == null) continue;
-          final currentConference = await conferences.get(current.conferenceId);
-          if (currentConference == null ||
-              !_shouldSchedule(
-                current,
-                conferenceArchived: currentConference.isArchived,
-              )) {
-            continue;
-          }
-          await scheduler.schedule(current, requestPermission: false);
-        }
-      });
+  /// Reconciles reminders for a restored/unarchived or freshly imported
+  /// conference without prompting for permission.
+  Future<void> onConferenceRestored(String conferenceId) => _synchronized(
+    () async {
+      final conference = await conferences.get(conferenceId);
+      if (conference == null || conference.isArchived) return;
+      final items = await activities.listWithFollowUpReminderForConference(
+        conferenceId,
+      );
+      await _reconcile(forceRescheduleIds: {for (final item in items) item.id});
+    },
+  );
 
-  /// Reschedules every future, not-done reminder across all non-archived
-  /// conferences at app start without prompting for permission.
+  /// Reschedules the earliest eligible reminders up to [maxScheduledReminders]
+  /// across all non-archived conferences without prompting for permission, and
+  /// cancels any overflow notifications beyond the cap.
   Future<int> rescheduleAllPending() => _synchronized(() async {
     await scheduler.initialize();
-    final pending = await activities.listPendingReminders();
-    var count = 0;
-    for (final item in pending) {
-      final current = await activities.get(item.id);
-      if (current == null) continue;
-      final conference = await conferences.get(current.conferenceId);
-      if (conference == null ||
-          !_shouldSchedule(
-            current,
-            conferenceArchived: conference.isArchived,
-          )) {
-        continue;
-      }
-      final status = await scheduler.schedule(
-        current,
-        requestPermission: false,
-      );
-      if (status == ReminderScheduleStatus.scheduled) {
-        count++;
-      }
-    }
-    return count;
+    final result = await _reconcile(
+      forceRescheduleAll: true,
+      cancelAllOverflow: true,
+    );
+    return result.scheduledCount;
   });
+}
+
+class _ReconcileResult {
+  const _ReconcileResult({required this.scheduledCount, this.targetStatus});
+
+  final int scheduledCount;
+  final ReminderScheduleStatus? targetStatus;
 }

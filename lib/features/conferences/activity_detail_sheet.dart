@@ -151,6 +151,10 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
               ),
             ),
           );
+        case ReminderScheduleStatus.queued:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(followUpQueuedReminderMessage)),
+          );
         case ReminderScheduleStatus.scheduled:
           ref.invalidate(followUpNotificationPermissionProvider);
       }

@@ -70,6 +70,13 @@ final followUpReminderSchedulerProvider = Provider<FollowUpReminderScheduler>((
   return const NoopFollowUpReminderScheduler();
 });
 
+/// Maximum number of earliest pending follow-up notifications kept
+/// scheduled with the OS on this platform, or `null` for no cap.
+/// Overridden in tests.
+final followUpMaxScheduledRemindersProvider = Provider<int?>(
+  (ref) => FollowUpReminderCoordinator.defaultMaxScheduledReminders(),
+);
+
 /// Coordinates database updates with reminder scheduling across the app.
 final followUpReminderCoordinatorProvider =
     Provider<FollowUpReminderCoordinator>((ref) {
@@ -78,5 +85,6 @@ final followUpReminderCoordinatorProvider =
         conferences: ref.watch(conferenceRepositoryProvider),
         scheduler: ref.watch(followUpReminderSchedulerProvider),
         clock: ref.watch(followUpClockProvider),
+        maxScheduledReminders: ref.watch(followUpMaxScheduledRemindersProvider),
       );
     });

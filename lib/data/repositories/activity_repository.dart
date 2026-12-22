@@ -480,16 +480,22 @@ class ActivityRepository {
   Future<List<Activity>> listPendingReminders() async {
     final query =
         _db.select(_db.activities).join([
-          innerJoin(
-            _db.conferences,
-            _db.conferences.id.equalsExp(_db.activities.conferenceId),
-          ),
-        ])..where(
-          _db.conferences.archivedAt.isNull() &
-              _db.activities.followUpReminderUtc.isNotNull() &
-              _db.activities.followUpDone.equals(false) &
-              _db.activities.followUpText.isNotNull(),
-        );
+            innerJoin(
+              _db.conferences,
+              _db.conferences.id.equalsExp(_db.activities.conferenceId),
+            ),
+          ])
+          ..where(
+            _db.conferences.archivedAt.isNull() &
+                _db.activities.followUpReminderUtc.isNotNull() &
+                _db.activities.followUpDone.equals(false) &
+                _db.activities.followUpText.isNotNull(),
+          )
+          ..orderBy([
+            OrderingTerm.asc(_db.activities.followUpReminderUtc),
+            OrderingTerm.asc(_db.activities.createdAt),
+            OrderingTerm.asc(_db.activities.id),
+          ]);
     final rows = await query.get();
     return [
       for (final row in rows)

@@ -632,4 +632,357 @@ void main() {
       'Send summary',
     );
   });
+
+  test('P3-05 FR-ACT-08 defaultMaxScheduledReminders caps iOS at 60 and Android at 400', () {
+    expect(
+      FollowUpReminderCoordinator.defaultMaxScheduledReminders(
+        isIOS: true,
+        isAndroid: false,
+      ),
+      60,
+    );
+    expect(
+      FollowUpReminderCoordinator.defaultMaxScheduledReminders(
+        isIOS: false,
+        isAndroid: true,
+      ),
+      400,
+    );
+    expect(
+      FollowUpReminderCoordinator.defaultMaxScheduledReminders(
+        isIOS: false,
+        isAndroid: false,
+      ),
+      isNull,
+    );
+  });
+
+  test('P3-05 FR-ACT-08 iOS cap schedules exactly the 60 earliest of 70 reminders and cancels overflow', () async {
+    final conf = await t.conference();
+    final base = DateTime.utc(2026, 11, 5, 9, 0);
+    final ordered = <Activity>[];
+    // Insert in scrambled order so DB insertion order differs from reminder time.
+    final indices = [for (var i = 0; i < 70; i++) ((i * 23) + 17) % 70];
+    final byIndex = <int, Activity>{};
+    for (final idx in indices) {
+      byIndex[idx] = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Chat $idx',
+        followUpText: 'Follow up $idx',
+        followUpReminderUtc: base.add(Duration(hours: idx + 1)),
+      );
+    }
+    for (var i = 0; i < 70; i++) {
+      ordered.add(byIndex[i]!);
+    }
+
+    final iosCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders:
+          FollowUpReminderCoordinator.defaultMaxScheduledReminders(
+            isIOS: true,
+            isAndroid: false,
+          ),
+    );
+
+    final count = await iosCoordinator.rescheduleAllPending();
+    expect(count, 60);
+    final earliest60 = ordered.take(60).map((a) => a.id).toSet();
+    final latest10 = ordered.skip(60).map((a) => a.id).toSet();
+    expect(scheduler.activeScheduledIds, earliest60);
+    expect(scheduler.activeScheduledIds.intersection(latest10), isEmpty);
+    expect((await t.activities.listPendingReminders()), hasLength(70));
+  });
+
+  test('P3-05 FR-ACT-08 marking earliest done replenishes the 61st reminder within cap', () async {
+    final conf = await t.conference();
+    final base = DateTime.utc(2026, 11, 5, 9, 0);
+    final ordered = <Activity>[];
+    for (var i = 0; i < 70; i++) {
+      ordered.add(
+        await t.activities.create(
+          conferenceId: conf.id,
+          typeId: builtinTypeId('business_conversation'),
+          title: 'Chat $i',
+          followUpText: 'Follow up $i',
+          followUpReminderUtc: base.add(Duration(hours: i + 1)),
+        ),
+      );
+    }
+
+    final iosCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 60,
+    );
+
+    await iosCoordinator.rescheduleAllPending();
+    scheduler.clearLog();
+
+    final earliest = ordered[0];
+    final sixtyFirst = ordered[60];
+    await iosCoordinator.markDone(earliest.id);
+
+    expect(scheduler.cancelled, contains(earliest.id));
+    expect(scheduler.scheduled.map((e) => e.$1.id), contains(sixtyFirst.id));
+    final promotedCall = scheduler.scheduled.singleWhere(
+      (e) => e.$1.id == sixtyFirst.id,
+    );
+    expect(promotedCall.$2, isFalse);
+    expect(
+      scheduler.activeScheduledIds,
+      ordered.sublist(1, 61).map((a) => a.id).toSet(),
+    );
+
+    // Reopening the earliest cancels the 61st before rescheduling #1.
+    scheduler.clearLog();
+    await iosCoordinator.markDone(earliest.id, done: false);
+    expect(
+      scheduler.events.indexOf('cancel:${sixtyFirst.id}'),
+      greaterThanOrEqualTo(0),
+    );
+    expect(
+      scheduler.events.indexOf('cancel:${sixtyFirst.id}'),
+      lessThan(scheduler.events.indexOf('schedule:${earliest.id}')),
+    );
+    expect(
+      scheduler.activeScheduledIds,
+      ordered.take(60).map((a) => a.id).toSet(),
+    );
+  });
+
+  test('P3-05 FR-ACT-08 new earliest reminder displaces the latest within cap and later reminder reports queued', () async {
+    final conf = await t.conference();
+    final base = DateTime.utc(2026, 11, 5, 9, 0);
+    final ordered = <Activity>[];
+    for (var i = 0; i < 60; i++) {
+      ordered.add(
+        await t.activities.create(
+          conferenceId: conf.id,
+          typeId: builtinTypeId('business_conversation'),
+          title: 'Chat $i',
+          followUpText: 'Follow up $i',
+          followUpReminderUtc: base.add(Duration(hours: i + 1)),
+        ),
+      );
+    }
+
+    final iosCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 60,
+    );
+
+    await iosCoordinator.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, hasLength(60));
+
+    // Adding a 61st reminder later than the 60th saves it as queued.
+    final laterAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Later chat',
+      followUpText: 'Follow up later',
+    );
+    final laterTime = base.add(const Duration(hours: 100));
+    scheduler.clearLog();
+    final laterStatus = await iosCoordinator.setReminder(
+      laterAct.id,
+      laterTime,
+    );
+    expect(laterStatus, ReminderScheduleStatus.queued);
+    expect(
+      (await t.activities.get(laterAct.id))!.followUpReminderUtc,
+      laterTime,
+    );
+    expect(scheduler.activeScheduledIds.contains(laterAct.id), isFalse);
+    expect(scheduler.activeScheduledIds, ordered.map((a) => a.id).toSet());
+
+    // Adding a new earliest reminder cancels #60 before scheduling #0.
+    final newEarliest = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Earliest chat',
+      followUpText: 'Follow up first',
+    );
+    final earliestTime = base;
+    final latestInWindow = ordered.last;
+    scheduler.clearLog();
+    final earliestStatus = await iosCoordinator.setReminder(
+      newEarliest.id,
+      earliestTime,
+    );
+    expect(earliestStatus, ReminderScheduleStatus.scheduled);
+    expect(
+      scheduler.events.indexOf('cancel:${latestInWindow.id}'),
+      greaterThanOrEqualTo(0),
+    );
+    expect(
+      scheduler.events.indexOf('cancel:${latestInWindow.id}'),
+      lessThan(scheduler.events.indexOf('schedule:${newEarliest.id}')),
+    );
+    expect(scheduler.activeScheduledIds, {
+      newEarliest.id,
+      ...ordered.take(59).map((a) => a.id),
+    });
+    expect(
+      (await t.activities.get(latestInWindow.id))!.followUpReminderUtc,
+      isNotNull,
+    );
+  });
+
+  test('P3-05 FR-ACT-08 removing, deleting, archiving, restoring and pushing back replenish the scheduled window', () async {
+    final confA = await t.conference(name: 'Samlytics Conference 2026 A');
+    final confB = await t.conference(name: 'Samlytics Conference 2026 B');
+    final base = DateTime.utc(2026, 11, 5, 9, 0);
+
+    final a1 = await t.activities.create(
+      conferenceId: confA.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'A1',
+      followUpReminderUtc: base.add(const Duration(hours: 1)),
+    );
+    final a2 = await t.activities.create(
+      conferenceId: confA.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'A2',
+      followUpReminderUtc: base.add(const Duration(hours: 2)),
+    );
+    final b1 = await t.activities.create(
+      conferenceId: confB.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'B1',
+      followUpReminderUtc: base.add(const Duration(hours: 3)),
+    );
+    final b2 = await t.activities.create(
+      conferenceId: confB.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'B2',
+      followUpReminderUtc: base.add(const Duration(hours: 4)),
+    );
+    final b3 = await t.activities.create(
+      conferenceId: confB.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'B3',
+      followUpReminderUtc: base.add(const Duration(hours: 5)),
+    );
+    final b4 = await t.activities.create(
+      conferenceId: confB.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'B4',
+      followUpReminderUtc: base.add(const Duration(hours: 6)),
+    );
+
+    final capped = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 3,
+    );
+
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {a1.id, a2.id, b1.id});
+
+    // Remove a1 -> promotes b2.
+    scheduler.clearLog();
+    await capped.removeReminder(a1.id);
+    expect(scheduler.activeScheduledIds, {a2.id, b1.id, b2.id});
+
+    // Delete a2 -> promotes b3.
+    scheduler.clearLog();
+    await t.activities.delete(a2.id);
+    await capped.onActivityDeleted(a2.id);
+    expect(scheduler.activeScheduledIds, {b1.id, b2.id, b3.id});
+
+    // Push b1 beyond b4 -> cancels b1, promotes b4, returns queued.
+    scheduler.clearLog();
+    final pushBackStatus = await capped.setReminder(
+      b1.id,
+      base.add(const Duration(hours: 20)),
+    );
+    expect(pushBackStatus, ReminderScheduleStatus.queued);
+    expect(scheduler.activeScheduledIds, {b2.id, b3.id, b4.id});
+
+    // Create earlier c1 in confA, archive confA -> promotes waiting b1.
+    final c1 = await t.activities.create(
+      conferenceId: confA.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'C1',
+      followUpReminderUtc: base.add(const Duration(minutes: 30)),
+    );
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {c1.id, b2.id, b3.id});
+
+    scheduler.clearLog();
+    await t.conferences.archive(confA.id);
+    await capped.onConferenceArchived(confA.id);
+    expect(scheduler.activeScheduledIds, {b2.id, b3.id, b4.id});
+
+    // Restore confA -> c1 displaces b4.
+    scheduler.clearLog();
+    await t.conferences.unarchive(confA.id);
+    await capped.onConferenceRestored(confA.id);
+    expect(scheduler.activeScheduledIds, {c1.id, b2.id, b3.id});
+
+    // Delete confA -> cancels c1 and promotes b4 back into the window.
+    scheduler.clearLog();
+    await t.conferences.delete(confA.id);
+    await capped.onConferenceDeleted([c1.id]);
+    expect(scheduler.activeScheduledIds, {b2.id, b3.id, b4.id});
+  });
+
+  test('P3-05 FR-ACT-08 rescheduleAllPending cancels stale overflow notifications before scheduling earliest window', () async {
+    final conf = await t.conference();
+    final base = DateTime.utc(2026, 11, 5, 9, 0);
+    final ordered = <Activity>[];
+    for (var i = 0; i < 70; i++) {
+      ordered.add(
+        await t.activities.create(
+          conferenceId: conf.id,
+          typeId: builtinTypeId('business_conversation'),
+          title: 'Chat $i',
+          followUpText: 'Follow up $i',
+          followUpReminderUtc: base.add(Duration(hours: i + 1)),
+        ),
+      );
+    }
+
+    // Simulate an upgrade where #5..#70 were left scheduled by an uncapped build.
+    for (final item in ordered.skip(4)) {
+      scheduler.activeScheduledIds.add(item.id);
+    }
+
+    final iosCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 60,
+    );
+
+    final count = await iosCoordinator.rescheduleAllPending();
+    expect(count, 60);
+    expect(
+      scheduler.activeScheduledIds,
+      ordered.take(60).map((a) => a.id).toSet(),
+    );
+
+    final firstScheduleIndex = scheduler.events.indexWhere(
+      (e) => e.startsWith('schedule:'),
+    );
+    expect(firstScheduleIndex, greaterThanOrEqualTo(0));
+    for (final overflow in ordered.skip(60)) {
+      final cancelIndex = scheduler.events.indexOf('cancel:${overflow.id}');
+      expect(cancelIndex, greaterThanOrEqualTo(0));
+      expect(cancelIndex, lessThan(firstScheduleIndex));
+    }
+  });
 }

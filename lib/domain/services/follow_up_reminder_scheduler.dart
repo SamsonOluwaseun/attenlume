@@ -14,6 +14,12 @@ enum ReminderScheduleStatus {
   /// no notification was scheduled.
   expired,
 
+  /// The reminder is saved and eligible, but earlier reminders already fill
+  /// the platform's pending notification limit. It will be scheduled
+  /// automatically closer to the time as earlier reminders finish or are
+  /// removed.
+  queued,
+
   /// The reminder is saved in the database, but no OS notification was
   /// scheduled because the activity is not eligible for an alert (for
   /// example, its conference is archived or missing, the follow-up is marked
