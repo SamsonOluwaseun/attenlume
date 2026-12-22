@@ -10,6 +10,7 @@ import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/activity.dart';
 import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
+import '../../domain/services/follow_up_reminder.dart';
 import '../../domain/services/follow_up_reminder_scheduler.dart';
 import '../../presentation/components/activity_card.dart';
 import '../../presentation/components/attenlume_button.dart';
@@ -293,6 +294,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
 
     try {
       final actRepo = ref.read(activityRepositoryProvider);
+      final confRepo = ref.read(conferenceRepositoryProvider);
       final coordinator = ref.read(followUpReminderCoordinatorProvider);
       final confId = _conference?.id ?? widget.conferenceId!;
       final typeId = _selectedTypeId!;
@@ -381,6 +383,15 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
         // Never fail saving the activity if notification scheduling fails.
       }
 
+      Conference? latestConference = _conference;
+      if (scheduleStatus == ReminderScheduleStatus.savedWithoutAlert) {
+        try {
+          latestConference = await confRepo.get(saved.conferenceId);
+        } on Object {
+          latestConference = _conference;
+        }
+      }
+
       if (mounted) {
         if (scheduleStatus == ReminderScheduleStatus.permissionDenied ||
             scheduleStatus == ReminderScheduleStatus.scheduled) {
@@ -411,6 +422,17 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
                 content: Text(
                   'That reminder time has already passed, so no alert was '
                   'scheduled. Choose a future time to get an alert.',
+                ),
+              ),
+            );
+          case ReminderScheduleStatus.savedWithoutAlert:
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  followUpSavedWithoutAlertMessage(
+                    conference: latestConference,
+                    activity: saved,
+                  ),
                 ),
               ),
             );

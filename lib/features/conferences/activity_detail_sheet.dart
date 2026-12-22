@@ -6,7 +6,9 @@ import '../../app/theme/tokens.dart';
 import '../../data/local_database/app_database.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/activity.dart';
+import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
+import '../../domain/services/follow_up_reminder.dart';
 import '../../domain/services/follow_up_reminder_scheduler.dart';
 import '../../domain/services/recording_service.dart';
 import '../../domain/services/recording_state.dart';
@@ -88,6 +90,8 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
       if (!mounted) return;
       final act = _summary.activity;
       final coordinator = ref.read(followUpReminderCoordinatorProvider);
+      final actRepo = ref.read(activityRepositoryProvider);
+      final confRepo = ref.read(conferenceRepositoryProvider);
       final picked = await showFollowUpReminderPicker(
         context,
         nowUtc: ref.read(followUpClockProvider)(),
@@ -123,6 +127,27 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
               content: Text(
                 'That reminder time has already passed, so no alert was '
                 'scheduled. Choose a future time to get an alert.',
+              ),
+            ),
+          );
+        case ReminderScheduleStatus.savedWithoutAlert:
+          Activity? freshAct = act;
+          Conference? conf;
+          try {
+            freshAct = await actRepo.get(act.id) ?? act;
+            conf = await confRepo.get(freshAct.conferenceId);
+          } on Object {
+            freshAct = act;
+            conf = null;
+          }
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                followUpSavedWithoutAlertMessage(
+                  conference: conf,
+                  activity: freshAct,
+                ),
               ),
             ),
           );

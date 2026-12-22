@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../models/activity.dart';
+import '../models/conference.dart';
 import 'activity_title.dart';
 
 /// Quick reminder presets offered when setting a follow-up reminder.
@@ -132,6 +133,31 @@ String followUpNotificationBody(Activity activity) =>
 /// True when [activity] has a non-blank follow-up action.
 bool hasFollowUpAction(Activity activity) =>
     (activity.followUpText ?? '').trim().isNotEmpty;
+
+/// Plain British English explanation shown when a reminder is saved without
+/// scheduling an alert because the activity is not eligible for one.
+String followUpSavedWithoutAlertMessage({
+  required Conference? conference,
+  Activity? activity,
+}) {
+  if (conference == null) {
+    return 'Reminder saved, but no alert will be shown because the conference '
+        'could not be found.';
+  }
+  if (conference.isArchived) {
+    return 'Reminder saved, but no alert will be shown because the conference '
+        'is archived.';
+  }
+  if (activity != null && activity.followUpDone) {
+    return 'Reminder saved, but no alert will be shown because this follow-up '
+        'is marked done.';
+  }
+  if (activity != null && !hasFollowUpAction(activity)) {
+    return 'Reminder saved, but no alert will be shown because there is no '
+        'follow-up action.';
+  }
+  return 'Reminder saved, but no alert will be shown.';
+}
 
 /// Classifies [activity] into due/overdue, upcoming, or no reminder.
 FollowUpBucket followUpBucketFor(Activity activity, DateTime nowUtc) {

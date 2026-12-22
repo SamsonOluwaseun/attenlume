@@ -14,6 +14,12 @@ enum ReminderScheduleStatus {
   /// no notification was scheduled.
   expired,
 
+  /// The reminder is saved in the database, but no OS notification was
+  /// scheduled because the activity is not eligible for an alert (for
+  /// example, its conference is archived or missing, the follow-up is marked
+  /// done, or there is no follow-up action).
+  savedWithoutAlert,
+
   /// The reminder is saved in the database, but notification permission is off.
   permissionDenied,
 

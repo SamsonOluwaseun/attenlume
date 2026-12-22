@@ -69,12 +69,23 @@ class FollowUpReminderCoordinator {
       return ReminderScheduleStatus.unsupported;
     }
     final conference = await conferences.get(activity.conferenceId);
-    if (conference != null &&
-        _shouldSchedule(activity, conferenceArchived: conference.isArchived)) {
-      return scheduler.schedule(activity, requestPermission: true);
+    if (conference == null ||
+        conference.isArchived ||
+        activity.followUpDone ||
+        !hasFollowUpAction(activity)) {
+      await scheduler.cancel(activityId);
+      return ReminderScheduleStatus.savedWithoutAlert;
     }
-    await scheduler.cancel(activityId);
-    return ReminderScheduleStatus.scheduled;
+    if (!_shouldSchedule(activity, conferenceArchived: false)) {
+      await scheduler.cancel(activityId);
+      final savedReminder = activity.followUpReminderUtc;
+      if (savedReminder != null &&
+          !savedReminder.toUtc().isAfter(clock().toUtc())) {
+        return ReminderScheduleStatus.expired;
+      }
+      return ReminderScheduleStatus.savedWithoutAlert;
+    }
+    return scheduler.schedule(activity, requestPermission: true);
   });
 
   /// Removes the saved reminder time and cancels any scheduled notification.
@@ -114,20 +125,24 @@ class FollowUpReminderCoordinator {
       await scheduler.cancel(activity.id);
       return null;
     }
-    final conference = await conferences.get(current.conferenceId);
-    if (conference != null &&
-        !conference.isArchived &&
-        !current.followUpDone &&
-        hasFollowUpAction(current) &&
-        current.followUpReminderUtc != null) {
-      if (!current.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
-        await scheduler.cancel(current.id);
-        return requestPermission ? ReminderScheduleStatus.expired : null;
-      }
-      return scheduler.schedule(current, requestPermission: requestPermission);
+    if (current.followUpReminderUtc == null ||
+        current.followUpDone ||
+        !hasFollowUpAction(current)) {
+      await scheduler.cancel(current.id);
+      return null;
     }
-    await scheduler.cancel(current.id);
-    return null;
+    if (!current.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
+      await scheduler.cancel(current.id);
+      return requestPermission ? ReminderScheduleStatus.expired : null;
+    }
+    final conference = await conferences.get(current.conferenceId);
+    if (conference == null || conference.isArchived) {
+      await scheduler.cancel(current.id);
+      return requestPermission
+          ? ReminderScheduleStatus.savedWithoutAlert
+          : null;
+    }
+    return scheduler.schedule(current, requestPermission: requestPermission);
   });
 
   /// Cancels the reminder for a deleted activity.

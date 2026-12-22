@@ -1,12 +1,32 @@
 import 'dart:async';
 
+import 'package:attenlume/data/repositories/activity_repository.dart';
+import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/domain/models/activity.dart';
+import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_coordinator.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../fixtures/fixtures.dart';
+
+class _MissingConferenceRepository extends ConferenceRepository {
+  _MissingConferenceRepository(super.db);
+
+  @override
+  Future<Conference?> get(String id) async => null;
+}
+
+class _DoneAfterSetActivityRepository extends ActivityRepository {
+  _DoneAfterSetActivityRepository(super.db);
+
+  @override
+  Future<void> setFollowUpReminder(String id, DateTime? reminderUtc) async {
+    await super.setFollowUpReminder(id, reminderUtc);
+    await super.markFollowUpDone(id, done: true);
+  }
+}
 
 class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
   FakeFollowUpReminderScheduler({
@@ -400,5 +420,165 @@ void main() {
     );
     expect(nonEditedStatus, isNull);
     expect(scheduler.cancelled, [act.id]);
+  });
+
+  test('P3-05 FR-ACT-08 setReminder returns savedWithoutAlert when conference is archived', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+    );
+    await t.conferences.archive(conf.id);
+
+    final when = DateTime.utc(2026, 11, 5, 9, 0);
+    final status = await coordinator.setReminder(act.id, when);
+
+    expect(status, ReminderScheduleStatus.savedWithoutAlert);
+    expect((await t.activities.get(act.id))!.followUpReminderUtc, when);
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [act.id]);
+  });
+
+  test('P3-05 FR-ACT-08 setReminder returns savedWithoutAlert when conference is missing', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+    );
+    final missingCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: _MissingConferenceRepository(t.db),
+      scheduler: scheduler,
+      clock: t.clock.call,
+    );
+
+    final when = DateTime.utc(2026, 11, 5, 9, 0);
+    final status = await missingCoordinator.setReminder(act.id, when);
+
+    expect(status, ReminderScheduleStatus.savedWithoutAlert);
+    expect((await t.activities.get(act.id))!.followUpReminderUtc, when);
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [act.id]);
+  });
+
+  test('P3-05 FR-ACT-08 setReminder returns savedWithoutAlert when activity is marked done', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+    );
+    final doneCoordinator = FollowUpReminderCoordinator(
+      activities: _DoneAfterSetActivityRepository(t.db),
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+    );
+
+    final when = DateTime.utc(2026, 11, 5, 9, 0);
+    final status = await doneCoordinator.setReminder(act.id, when);
+
+    expect(status, ReminderScheduleStatus.savedWithoutAlert);
+    expect((await t.activities.get(act.id))!.followUpReminderUtc, when);
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [act.id]);
+  });
+
+  test('P3-05 FR-ACT-08 setReminder returns savedWithoutAlert when follow-up action is missing or blank', () async {
+    final conf = await t.conference();
+    final nullAction = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: null,
+    );
+    final blankAction = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: '   ',
+    );
+    final when = DateTime.utc(2026, 11, 5, 9, 0);
+
+    for (final act in [nullAction, blankAction]) {
+      scheduler.clearLog();
+      final status = await coordinator.setReminder(act.id, when);
+      expect(status, ReminderScheduleStatus.savedWithoutAlert);
+      expect((await t.activities.get(act.id))!.followUpReminderUtc, when);
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, [act.id]);
+    }
+  });
+
+  test('P3-05 FR-ACT-08 syncActivityAfterEdit returns savedWithoutAlert for archived or missing conference when requested', () async {
+    final archivedConf = await t.conference(
+      name: 'Samlytics Conference 2026 Archived',
+    );
+    final archivedAct = await t.activities.create(
+      conferenceId: archivedConf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    await t.conferences.archive(archivedConf.id);
+
+    expect(
+      await coordinator.syncActivityAfterEdit(
+        archivedAct,
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.savedWithoutAlert,
+    );
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [archivedAct.id]);
+
+    scheduler.clearLog();
+    expect(
+      await coordinator.syncActivityAfterEdit(
+        archivedAct,
+        requestPermission: false,
+      ),
+      isNull,
+    );
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [archivedAct.id]);
+
+    final activeConf = await t.conference(
+      name: 'Samlytics Conference 2026 Active',
+    );
+    final activeAct = await t.activities.create(
+      conferenceId: activeConf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send notes',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final missingCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: _MissingConferenceRepository(t.db),
+      scheduler: scheduler,
+      clock: t.clock.call,
+    );
+
+    scheduler.clearLog();
+    expect(
+      await missingCoordinator.syncActivityAfterEdit(
+        activeAct,
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.savedWithoutAlert,
+    );
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [activeAct.id]);
+
+    scheduler.clearLog();
+    expect(
+      await missingCoordinator.syncActivityAfterEdit(
+        activeAct,
+        requestPermission: false,
+      ),
+      isNull,
+    );
+    expect(scheduler.scheduled, isEmpty);
+    expect(scheduler.cancelled, [activeAct.id]);
   });
 }

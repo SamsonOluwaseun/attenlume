@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/local_database/database_provider.dart';
+import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/activity.dart';
@@ -191,6 +192,16 @@ class _GatedConferenceRepository extends ConferenceRepository {
     }
     await releaseGet.future;
     return super.get(id);
+  }
+}
+
+class _DoneAfterSetActivityRepository extends ActivityRepository {
+  _DoneAfterSetActivityRepository(super.db);
+
+  @override
+  Future<void> setFollowUpReminder(String id, DateTime? reminderUtc) async {
+    await super.setFollowUpReminder(id, reminderUtc);
+    await super.markFollowUpDone(id, done: true);
   }
 }
 
@@ -1330,6 +1341,204 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('reminder-preset-tomorrow')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityDetailSheet reports saved without alert when conference is archived',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Stand chat',
+        followUpText: 'Send link',
+      );
+      await t.conferences.archive(conf.id);
+      final summary = (await t.activities.getSummary(act.id))!;
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: ActivityDetailSheet(
+              summary: summary,
+              timezone: 'Europe/London',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('follow-up-remind-me-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      expect(
+        (await t.activities.get(act.id))!.followUpReminderUtc,
+        DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, [act.id]);
+
+      final snackBarText = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(Text),
+      );
+      expect(snackBarText, findsOneWidget);
+      final message = tester.widget<Text>(snackBarText).data!;
+      expect(message, contains('Reminder saved'));
+      expect(message, contains('no alert'));
+      expect(message, contains('the conference is archived'));
+      expect(message, isNot(contains('\u2014')));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen reports saved without alert when conference is archived',
+    (tester) async {
+      final conf = await t.conference();
+      await t.conferences.archive(conf.id);
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-archived-editor'),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<Activity>(
+                      builder: (_) =>
+                          ActivityEditorScreen(conferenceId: conf.id),
+                    ),
+                  );
+                },
+                child: const Text('New activity'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-archived-editor')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-follow-up-field')),
+        'Share report',
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.tap(remindButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final activities = await t.activities.listForConference(conf.id);
+      expect(activities, hasLength(1));
+      expect(
+        activities.single.followUpReminderUtc,
+        DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, [activities.single.id]);
+
+      final snackBarText = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(Text),
+      );
+      expect(snackBarText, findsOneWidget);
+      final message = tester.widget<Text>(snackBarText).data!;
+      expect(message, contains('Reminder saved'));
+      expect(message, contains('no alert'));
+      expect(message, contains('the conference is archived'));
+      expect(message, isNot(contains('\u2014')));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityDetailSheet reports saved without alert when follow-up is marked done concurrently',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Stand chat',
+        followUpText: 'Send link',
+      );
+      final summary = (await t.activities.getSummary(act.id))!;
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(
+              _DoneAfterSetActivityRepository(t.db),
+            ),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ActivityDetailSheet(
+                summary: summary,
+                timezone: 'Europe/London',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('follow-up-remind-me-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      expect(
+        (await t.activities.get(act.id))!.followUpReminderUtc,
+        DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, [act.id]);
+
+      final snackBarText = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(Text),
+      );
+      expect(snackBarText, findsOneWidget);
+      final message = tester.widget<Text>(snackBarText).data!;
+      expect(message, contains('Reminder saved'));
+      expect(message, contains('no alert'));
+      expect(message, contains('marked done'));
+      expect(message, isNot(contains('\u2014')));
     },
   );
 }

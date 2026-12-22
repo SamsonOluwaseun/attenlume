@@ -1,5 +1,6 @@
 import 'package:attenlume/data/local_database/builtin_activity_types.dart';
 import 'package:attenlume/domain/models/activity.dart';
+import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -225,5 +226,59 @@ void main() {
         ]);
       },
     );
+
+    test('P3-05 FR-ACT-08 followUpSavedWithoutAlertMessage explains each reason in plain British English', () {
+      final at = DateTime.utc(2026, 11, 4, 10, 0);
+      Conference makeConf({bool archived = false}) => Conference(
+        id: 'conf-1',
+        name: 'Samlytics Conference 2026',
+        timezone: 'Europe/London',
+        requestedOutputs: const [],
+        defaultRecordingProfile: RecordingProfile.balanced,
+        archivedAt: archived ? at : null,
+        createdAt: at,
+        updatedAt: at,
+      );
+
+      final missing = followUpSavedWithoutAlertMessage(conference: null);
+      final archived = followUpSavedWithoutAlertMessage(
+        conference: makeConf(archived: true),
+      );
+      final done = followUpSavedWithoutAlertMessage(
+        conference: makeConf(),
+        activity: _summary('a1', done: true).activity,
+      );
+      final noActionNull = followUpSavedWithoutAlertMessage(
+        conference: makeConf(),
+        activity: _summary('a2', followUpText: null).activity,
+      );
+      final noActionBlank = followUpSavedWithoutAlertMessage(
+        conference: makeConf(),
+        activity: _summary('a3', followUpText: '   ').activity,
+      );
+      final fallback = followUpSavedWithoutAlertMessage(
+        conference: makeConf(),
+        activity: _summary('a4').activity,
+      );
+
+      expect(missing, contains('conference could not be found'));
+      expect(archived, contains('the conference is archived'));
+      expect(done, contains('marked done'));
+      expect(noActionNull, contains('no follow-up action'));
+      expect(noActionBlank, contains('no follow-up action'));
+      expect(fallback, 'Reminder saved, but no alert will be shown.');
+
+      for (final message in [
+        missing,
+        archived,
+        done,
+        noActionNull,
+        noActionBlank,
+        fallback,
+      ]) {
+        expect(message, contains('Reminder saved, but no alert'));
+        expect(message, isNot(contains('\u2014')));
+      }
+    });
   });
 }
