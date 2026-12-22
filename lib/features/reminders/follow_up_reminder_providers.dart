@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:timezone/timezone.dart' as tz;
 
@@ -88,3 +89,12 @@ final followUpReminderCoordinatorProvider =
         maxScheduledReminders: ref.watch(followUpMaxScheduledRemindersProvider),
       );
     });
+
+/// Bumped when a screen opened from a reminder notification closes, so
+/// conference screens already open underneath reload what may have changed
+/// there (marked done, edited, deleted) (Codex review round 15).
+final followUpChangesProvider = Provider<ValueNotifier<int>>((ref) {
+  final changes = ValueNotifier<int>(0);
+  ref.onDispose(changes.dispose);
+  return changes;
+});

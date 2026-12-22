@@ -127,6 +127,7 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
     if (navigator == null) return;
     _recentHandledTaps[tap] = ref.read(followUpClockProvider)().toUtc();
     final target = activity;
+    final changes = ref.read(followUpChangesProvider);
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => ConferenceHomeScreen(
@@ -135,6 +136,9 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
         ),
       ),
     );
+    // Screens underneath (often the same conference) reload what the user
+    // may have changed on the one opened from the notification.
+    changes.value++;
   }
 
   Future<void> _recoveryDealtWith() async {

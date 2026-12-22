@@ -72,11 +72,17 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
   bool _isLoading = true;
   bool _openedInitialActivity = false;
   Timer? _agendaTimer;
+  late final ValueNotifier<int> _followUpChanges;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // A screen opened from a reminder notification on top of this one may
+    // have changed follow-ups; reload when it closes (Codex review round
+    // 15).
+    _followUpChanges = ref.read(followUpChangesProvider)
+      ..addListener(_onFollowUpChanges);
     _agendaTimer = Timer.periodic(
       const Duration(minutes: 1),
       (_) => _refreshAgendaClock(),
@@ -99,8 +105,13 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
     }
   }
 
+  void _onFollowUpChanges() {
+    if (mounted) unawaited(_loadConference());
+  }
+
   @override
   void dispose() {
+    _followUpChanges.removeListener(_onFollowUpChanges);
     _agendaTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

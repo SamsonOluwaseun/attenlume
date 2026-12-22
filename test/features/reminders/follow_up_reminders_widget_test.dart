@@ -2397,4 +2397,86 @@ void main() {
       expect(observer.pushedPageRoutes, hasLength(3));
     },
   );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 conference screen underneath reloads after a notification screen closes',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Underneath chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Send the deck',
+        followUpReminderUtc: fixedNow.add(const Duration(days: 1)),
+      );
+      final tap = FollowUpNotificationTap(
+        conferenceId: conf.id,
+        activityId: act.id,
+      );
+
+      final startupScheduler = _StartupTapFakeScheduler();
+      addTearDown(startupScheduler.dispose);
+      final navKey = GlobalKey<NavigatorState>();
+      final observer = _RecordingNavigatorObserver();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            appNavigatorKeyProvider.overrideWithValue(navKey),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async => RecoveryReport.empty,
+            ),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(
+              startupScheduler,
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navKey,
+            navigatorObservers: [observer],
+            builder: (_, child) =>
+                FollowUpReminderGate(child: child ?? const SizedBox.shrink()),
+            home: ConferenceHomeScreen(conferenceId: conf.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('follow-ups-section')), findsOneWidget);
+
+      // The reminder for this conference is tapped while it is open.
+      startupScheduler.emitLiveTap(tap);
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(1));
+
+      // The follow-up is dealt with on the screen opened from the
+      // notification, then the user goes back.
+      await t.activities.markFollowUpDone(act.id);
+      navKey.currentState!.popUntil((route) => route.isFirst);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ConferenceHomeScreen), findsOneWidget);
+      expect(find.byKey(const Key('follow-ups-section')), findsNothing);
+    },
+  );
 }
