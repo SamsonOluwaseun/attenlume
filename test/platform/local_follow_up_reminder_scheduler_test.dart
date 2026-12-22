@@ -10,11 +10,52 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+class _FakeAndroidNotificationsPlugin extends Fake
+    implements AndroidFlutterLocalNotificationsPlugin {
+  bool notificationsEnabled = true;
+  bool requestPermissionResult = false;
+  List<AndroidNotificationChannel>? channels;
+  Object? throwOnGetChannels;
+  int requestPermissionCalls = 0;
+  int createChannelCalls = 0;
+  int deleteChannelCalls = 0;
+
+  @override
+  Future<bool?> areNotificationsEnabled() async => notificationsEnabled;
+
+  @override
+  Future<bool?> requestNotificationsPermission() async {
+    requestPermissionCalls += 1;
+    return requestPermissionResult;
+  }
+
+  @override
+  Future<List<AndroidNotificationChannel>?> getNotificationChannels() async {
+    if (throwOnGetChannels != null) {
+      throw throwOnGetChannels!;
+    }
+    return channels;
+  }
+
+  @override
+  Future<void> createNotificationChannel(
+    AndroidNotificationChannel notificationChannel,
+  ) async {
+    createChannelCalls += 1;
+  }
+
+  @override
+  Future<void> deleteNotificationChannel({required String channelId}) async {
+    deleteChannelCalls += 1;
+  }
+}
+
 class _FakeNotificationsPlugin extends Fake
     implements FlutterLocalNotificationsPlugin {
   bool initialized = false;
   bool throwOnCancel = false;
   Object? throwOnSchedule;
+  AndroidFlutterLocalNotificationsPlugin? androidPlugin;
   final scheduledCalls =
       <
         ({
@@ -27,6 +68,16 @@ class _FakeNotificationsPlugin extends Fake
         })
       >[];
   final cancelledIds = <int>[];
+
+  @override
+  T? resolvePlatformSpecificImplementation<
+    T extends FlutterLocalNotificationsPlatform
+  >() {
+    if (T == AndroidFlutterLocalNotificationsPlugin) {
+      return androidPlugin as T?;
+    }
+    return null;
+  }
 
   @override
   Future<bool?> initialize({
@@ -368,5 +419,218 @@ void main() {
     final status = await scheduler.schedule(second, requestPermission: true);
     expect(status, ReminderScheduleStatus.unsupported);
     expect(plugin.cancelledIds, [followUpNotificationId('act-2')]);
+  });
+
+  test('P3-05 FR-ACT-08 schedule returns permissionDenied and cancels stale alarm when reminder channel importance is none', () async {
+    final plugin = _FakeNotificationsPlugin();
+    var channels = <AndroidNotificationChannel>[
+      const AndroidNotificationChannel(
+        LocalFollowUpReminderScheduler.channelId,
+        LocalFollowUpReminderScheduler.channelName,
+        importance: Importance.high,
+      ),
+    ];
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      permissionCheck: ({required requestPermission}) async => true,
+      androidChannelsCheck: () async => channels,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.hasPermission(), isTrue);
+    final first = _activity(
+      'act-ch-1',
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    expect(
+      await scheduler.schedule(first, requestPermission: true),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls, hasLength(1));
+
+    // User turns off only the follow-up reminder channel in system settings.
+    channels = const [
+      AndroidNotificationChannel(
+        LocalFollowUpReminderScheduler.channelId,
+        LocalFollowUpReminderScheduler.channelName,
+        importance: Importance.none,
+      ),
+    ];
+    expect(await scheduler.hasPermission(), isFalse);
+
+    final second = _activity(
+      'act-ch-1',
+      reminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+    );
+    expect(
+      await scheduler.schedule(second, requestPermission: true),
+      ReminderScheduleStatus.permissionDenied,
+    );
+    expect(plugin.cancelledIds, [followUpNotificationId('act-ch-1')]);
+    expect(plugin.scheduledCalls, hasLength(1));
+  });
+
+  test(
+    'P3-05 FR-ACT-08 missing reminder channel is treated as enabled',
+    () async {
+      final plugin = _FakeNotificationsPlugin();
+      List<AndroidNotificationChannel>? channels = const [];
+      final scheduler = LocalFollowUpReminderScheduler(
+        plugin: plugin,
+        timezoneService: const _FixedTimezoneService(),
+        permissionCheck: ({required requestPermission}) async => true,
+        androidChannelsCheck: () async => channels,
+        clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+      );
+      addTearDown(scheduler.dispose);
+
+      // Empty channel list (channel not yet created).
+      expect(await scheduler.hasPermission(), isTrue);
+      expect(
+        await scheduler.schedule(
+          _activity('act-miss-1', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+        ),
+        ReminderScheduleStatus.scheduled,
+      );
+
+      // Unrelated disabled channel must not disable reminders.
+      channels = const [
+        AndroidNotificationChannel(
+          'attenlume_recording',
+          'Recording',
+          importance: Importance.none,
+        ),
+      ];
+      expect(await scheduler.hasPermission(), isTrue);
+      expect(
+        await scheduler.schedule(
+          _activity('act-miss-2', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+        ),
+        ReminderScheduleStatus.scheduled,
+      );
+
+      // Null channel list.
+      channels = null;
+      expect(await scheduler.hasPermission(), isTrue);
+      expect(
+        await scheduler.schedule(
+          _activity('act-miss-3', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+        ),
+        ReminderScheduleStatus.scheduled,
+      );
+      expect(plugin.scheduledCalls, hasLength(3));
+    },
+  );
+
+  test('P3-05 FR-ACT-08 Android plugin path treats disabled reminder channel as permissionDenied without requesting permission or recreating channel', () async {
+    final android = _FakeAndroidNotificationsPlugin()..channels = const [];
+    final plugin = _FakeNotificationsPlugin()..androidPlugin = android;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      isAndroid: true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    // Channel not yet created: treated as enabled.
+    expect(await scheduler.hasPermission(), isTrue);
+    expect(
+      await scheduler.schedule(
+        _activity('act-and-1', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls, hasLength(1));
+
+    // App permission granted, channel importance none: disabled.
+    android.channels = const [
+      AndroidNotificationChannel(
+        LocalFollowUpReminderScheduler.channelId,
+        LocalFollowUpReminderScheduler.channelName,
+        importance: Importance.none,
+      ),
+    ];
+    expect(await scheduler.hasPermission(), isFalse);
+    expect(
+      await scheduler.schedule(
+        _activity('act-and-1', reminderUtc: DateTime.utc(2026, 11, 6, 9, 0)),
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.permissionDenied,
+    );
+    expect(plugin.cancelledIds, [followUpNotificationId('act-and-1')]);
+    expect(plugin.scheduledCalls, hasLength(1));
+    expect(android.requestPermissionCalls, 0);
+    expect(android.createChannelCalls, 0);
+    expect(android.deleteChannelCalls, 0);
+
+    // App-wide permission granted during prompt while channel remains none.
+    android
+      ..notificationsEnabled = false
+      ..requestPermissionResult = true;
+    expect(await scheduler.hasPermission(), isFalse);
+    expect(
+      await scheduler.schedule(
+        _activity('act-and-1', reminderUtc: DateTime.utc(2026, 11, 7, 9, 0)),
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.permissionDenied,
+    );
+    expect(android.requestPermissionCalls, 1);
+    expect(android.createChannelCalls, 0);
+    expect(android.deleteChannelCalls, 0);
+    expect(plugin.cancelledIds, [
+      followUpNotificationId('act-and-1'),
+      followUpNotificationId('act-and-1'),
+    ]);
+    expect(plugin.scheduledCalls, hasLength(1));
+
+    // Re-enabling both restores scheduling.
+    android
+      ..notificationsEnabled = true
+      ..channels = const [
+        AndroidNotificationChannel(
+          LocalFollowUpReminderScheduler.channelId,
+          LocalFollowUpReminderScheduler.channelName,
+          importance: Importance.defaultImportance,
+        ),
+      ];
+    expect(await scheduler.hasPermission(), isTrue);
+    expect(
+      await scheduler.schedule(
+        _activity('act-and-1', reminderUtc: DateTime.utc(2026, 11, 8, 9, 0)),
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls, hasLength(2));
+  });
+
+  test('P3-05 FR-ACT-08 Android channel read failure fails open when app notifications are enabled', () async {
+    final android = _FakeAndroidNotificationsPlugin()
+      ..notificationsEnabled = true
+      ..throwOnGetChannels = PlatformException(code: 'channels_unavailable');
+    final plugin = _FakeNotificationsPlugin()..androidPlugin = android;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      isAndroid: true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.hasPermission(), isTrue);
+    expect(
+      await scheduler.schedule(
+        _activity('act-err-1', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+        requestPermission: true,
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls, hasLength(1));
   });
 }

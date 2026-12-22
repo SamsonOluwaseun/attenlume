@@ -26,6 +26,8 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     FlutterLocalNotificationsPlugin? plugin,
     this.timezoneService = const DeviceTimezoneService(),
     this._permissionCheck,
+    this._androidChannelsCheck,
+    this._isAndroid,
     this._clock,
   }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
@@ -38,7 +40,44 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   final DeviceTimezoneService timezoneService;
   final Future<bool> Function({required bool requestPermission})?
   _permissionCheck;
+  final Future<List<AndroidNotificationChannel>?> Function()?
+  _androidChannelsCheck;
+  final bool? _isAndroid;
   final DateTime Function()? _clock;
+
+  bool get _runningOnAndroid => _isAndroid ?? Platform.isAndroid;
+
+  /// Returns `false` only when [channelId] exists and its importance is
+  /// [Importance.none]. Missing channels (not yet created or pre-Android 8.0)
+  /// and `null` lists are treated as enabled.
+  static bool isReminderChannelEnabled(
+    List<AndroidNotificationChannel>? channels,
+  ) {
+    if (channels == null) return true;
+    for (final channel in channels) {
+      if (channel.id == channelId) {
+        return channel.importance != Importance.none;
+      }
+    }
+    // Channel not yet created (or pre-Android 8.0): treat as enabled.
+    return true;
+  }
+
+  Future<bool> _isReminderChannelEnabled([
+    AndroidFlutterLocalNotificationsPlugin? android,
+  ]) async {
+    final override = _androidChannelsCheck;
+    try {
+      final channels = override != null
+          ? await override()
+          : await android?.getNotificationChannels();
+      return isReminderChannelEnabled(channels);
+    } on Object {
+      // Fail open if channel inspection throws on an unusual device, rather
+      // than cancelling an active alarm or reporting unsupported.
+      return true;
+    }
+  }
 
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
   bool _initialized = false;
@@ -135,21 +174,28 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       await initialize();
       if (!_initialized) return null;
       try {
-        return await override(requestPermission: false);
+        final permitted = await override(requestPermission: false);
+        if (!permitted) return false;
+        if (_androidChannelsCheck != null) {
+          return await _isReminderChannelEnabled();
+        }
+        return true;
       } on Object {
         return null;
       }
     }
-    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    if (!_runningOnAndroid && !Platform.isIOS) return null;
     await initialize();
     if (!_initialized) return null;
     try {
-      if (Platform.isAndroid) {
+      if (_runningOnAndroid) {
         final android = _plugin
             .resolvePlatformSpecificImplementation<
               AndroidFlutterLocalNotificationsPlugin
             >();
-        return await android?.areNotificationsEnabled();
+        final enabled = await android?.areNotificationsEnabled();
+        if (enabled != true) return enabled;
+        return await _isReminderChannelEnabled(android);
       }
       if (Platform.isIOS) {
         final ios = _plugin
@@ -173,19 +219,26 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   Future<bool> _ensurePermission({required bool requestPermission}) async {
     final override = _permissionCheck;
     if (override != null) {
-      return await override(requestPermission: requestPermission);
+      final permitted = await override(requestPermission: requestPermission);
+      if (!permitted) return false;
+      if (_androidChannelsCheck != null) {
+        return await _isReminderChannelEnabled();
+      }
+      return true;
     }
-    if (Platform.isAndroid) {
+    if (_runningOnAndroid) {
       final android = _plugin
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
           >();
       if (android == null) return false;
-      final enabled = await android.areNotificationsEnabled();
-      if (enabled == true) return true;
-      if (!requestPermission) return false;
-      final granted = await android.requestNotificationsPermission();
-      return granted == true;
+      var enabled = await android.areNotificationsEnabled() == true;
+      if (!enabled) {
+        if (!requestPermission) return false;
+        enabled = await android.requestNotificationsPermission() == true;
+        if (!enabled) return false;
+      }
+      return await _isReminderChannelEnabled(android);
     }
     if (Platform.isIOS) {
       final ios = _plugin
