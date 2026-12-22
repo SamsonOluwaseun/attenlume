@@ -1,0 +1,300 @@
+import 'dart:async';
+
+import 'package:attenlume/domain/ai/conference_writing.dart';
+import 'package:attenlume/domain/ai/session_summary.dart';
+import 'package:attenlume/domain/ai/text_generation_engine.dart';
+import 'package:attenlume/domain/services/conference_writer.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../fixtures/fake_text_generation_engine.dart';
+
+SessionSummary summaryOf(
+  String id, {
+  String text = 'The talk argued for smaller data teams.',
+  int points = 3,
+  int followUps = 1,
+  DateTime? at,
+}) => SessionSummary(
+  activityId: id,
+  modelId: 'gemma',
+  createdAt: at ?? DateTime.utc(2026, 12, 1),
+  materialFingerprint: 'fp-$id',
+  summary: text,
+  points: [
+    for (var i = 0; i < points; i++)
+      SummaryItem(
+        text: 'Point $i of $id',
+        at: Duration(seconds: i),
+      ),
+  ],
+  followUps: [
+    for (var i = 0; i < followUps; i++)
+      SummaryItem(
+        text: 'Follow-up $i of $id',
+        at: Duration(seconds: i),
+      ),
+  ],
+  questions: const ['Not used for writing?'],
+);
+
+WritingSource source(String id, {SessionSummary? summary, String? title}) =>
+    WritingSource(
+      activityId: id,
+      title: title ?? 'Session $id',
+      summary: summary ?? summaryOf(id),
+    );
+
+const context = WritingContext(
+  conferenceName: 'Samlytics Conference 2026',
+  role: 'Speaker',
+  goals: ['Find data mesh case studies', 'Meet two partners'],
+);
+
+void main() {
+  group('P3-03 fitWritingSources', () {
+    test('P3-03 everything is kept when it fits, in conference order, '
+        'without the questions', () {
+      final fitted = fitWritingSources([source('a'), source('b')], 10000);
+      expect(fitted.sessionIds, ['a', 'b']);
+      expect(fitted.leftOut, 0);
+      // Every note carries its session's code, so points stay credited to
+      // the right speaker.
+      expect(fitted.lines.first, '[S1] SESSION: Session a');
+      expect(fitted.lines, contains('[S2] POINT: Point 2 of b'));
+      expect(fitted.lines, contains('[S1] FOLLOW-UP: Follow-up 0 of a'));
+      expect(fitted.lines.every((l) => l.startsWith('[S')), isTrue);
+      expect(fitted.lines.any((l) => l.contains('Not used')), isFalse);
+    });
+
+    test('P3-03 points are thinned evenly before any session is dropped', () {
+      final sources = [
+        source('a', summary: summaryOf('a', points: 8, followUps: 0)),
+        source('b', summary: summaryOf('b', points: 2, followUps: 0)),
+      ];
+      final all = fitWritingSources(sources, 100000).lines;
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + (l.length / 4).ceil() + 1);
+      final budget = tokens(all) - 20;
+      final fitted = fitWritingSources(sources, budget);
+      expect(fitted.leftOut, 0);
+      expect(tokens(fitted.lines), lessThanOrEqualTo(budget));
+      // The session with the most points gave them up; b keeps its two.
+      expect(fitted.lines.where((l) => l.endsWith('of b')).length, 2);
+      expect(fitted.lines.where((l) => l.endsWith('of a')).length, lessThan(8));
+    });
+
+    test('P3-03 sessions are left out from the middle, so the opening and '
+        'close of the conference stay', () {
+      final sources = [
+        for (final id in ['a', 'b', 'c', 'd', 'e'])
+          source(id, summary: summaryOf(id, text: 'x' * 400)),
+      ];
+      final fitted = fitWritingSources(sources, 120);
+      expect(fitted.leftOut, greaterThan(0));
+      expect(fitted.sessionIds.first, 'a');
+      expect(fitted.sessionIds.last, 'e');
+      expect(fitted.sessionIds.length + fitted.leftOut, 5);
+    });
+
+    test('P3-03 one session is always kept', () {
+      final fitted = fitWritingSources([
+        source('a', summary: summaryOf('a', text: 'y' * 2000)),
+      ], 10);
+      expect(fitted.sessionIds, ['a']);
+      expect(fitted.leftOut, 0);
+    });
+  });
+
+  group('P3-03 cleanWritingAnswer', () {
+    test('P3-03 removes the chatter small models add around a draft', () {
+      expect(
+        cleanWritingAnswer(
+          "Okay, here's a LinkedIn post drafted from the notes:\n\n---\n\n"
+          'I learned three things.\n\nSecond paragraph.\n\n– [Your Name]\n\n'
+          '#Data\n\n---\n\nLet me know if you would like me to refine this!',
+        ),
+        'I learned three things.\n\nSecond paragraph.\n\n#Data',
+      );
+    });
+
+    test('P3-03 leaves real writing alone', () {
+      const draft =
+          '# Briefing\n\nHere is what we learned:\n- One\n- Two\n\n'
+          'Feel the difference in practice.';
+      expect(cleanWritingAnswer('  $draft  '), draft);
+      expect(cleanWritingAnswer('Sure: one line only'), 'Sure: one line only');
+    });
+  });
+
+  group('P3-03 WritingDraft', () {
+    WritingDraft draft() => WritingDraft(
+      conferenceId: 'conf-1',
+      kind: WritingKind.linkedin,
+      modelId: 'gemma',
+      createdAt: DateTime.utc(2026, 12, 22, 9),
+      text: 'Three things I learned',
+      sourcesFingerprint: 'abc',
+      sessionIds: const ['a', 'b'],
+      sessionsLeftOut: 1,
+    );
+
+    test('P3-03 round trip, and an edit is marked as edited', () {
+      final edited = draft().withText('My own words');
+      final back = WritingDraft.fromJson(edited.toJson());
+      expect(back.kind, WritingKind.linkedin);
+      expect(back.text, 'My own words');
+      expect(back.edited, isTrue);
+      expect(back.sessionIds, ['a', 'b']);
+      expect(back.sessionsLeftOut, 1);
+      expect(back.createdAt, DateTime.utc(2026, 12, 22, 9));
+    });
+
+    test('P3-03 unreadable or unknown files are refused', () {
+      final json = draft().toJson();
+      expect(
+        () => WritingDraft.fromJson({...json, 'kind': 'tweet'}),
+        throwsFormatException,
+      );
+      expect(
+        () => WritingDraft.fromJson({...json, 'text': '  '}),
+        throwsFormatException,
+      );
+      expect(
+        () => WritingDraft.fromJson({...json, 'schema': 2}),
+        throwsFormatException,
+      );
+      expect(() => WritingDraft.fromJson('nope'), throwsFormatException);
+    });
+
+    test('P3-03 the sources fingerprint changes when a summary is '
+        'rewritten or added, not when the order changes', () {
+      final a = source('a');
+      final b = source('b');
+      final base = writingSourcesFingerprint([a, b]);
+      expect(writingSourcesFingerprint([b, a]), base);
+      expect(
+        writingSourcesFingerprint([
+          a,
+          source('b', summary: summaryOf('b', at: DateTime.utc(2026, 12, 2))),
+        ]),
+        isNot(base),
+      );
+      expect(writingSourcesFingerprint([a, b, source('c')]), isNot(base));
+    });
+  });
+
+  group('P3-03 ConferenceWriter', () {
+    test('P3-03 one request with the conference, role, goals and session '
+        'notes; the draft records what it used', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => '  # Briefing\n- Smaller teams win  ',
+      );
+      final draft =
+          await ConferenceWriter(
+            engine: engine,
+            clock: () => DateTime.utc(2026, 12, 22),
+          ).write(
+            WritingKind.briefing,
+            conferenceId: 'conf-1',
+            context: context,
+            sources: [source('a'), source('b')],
+          );
+      expect(engine.requests, hasLength(1));
+      final request = engine.requests.single;
+      expect(request.prompt, contains('Conference: Samlytics Conference 2026'));
+      expect(request.prompt, contains('Attendee role: Speaker'));
+      expect(request.prompt, contains('- Find data mesh case studies'));
+      expect(request.prompt, contains('SESSION: Session b'));
+      expect(request.system, contains('Do not invent quotations'));
+      expect(request.system, contains('Key findings'));
+      expect(request.maxOutputTokens, WritingKind.briefing.answerTokens);
+      expect(draft.text, '# Briefing\n- Smaller teams win');
+      expect(draft.kind, WritingKind.briefing);
+      expect(draft.modelId, 'fake-model');
+      expect(draft.sessionIds, ['a', 'b']);
+      expect(draft.edited, isFalse);
+      expect(
+        draft.sourcesFingerprint,
+        writingSourcesFingerprint([source('a'), source('b')]),
+      );
+    });
+
+    test('P3-03 on a small context the answer is capped and the length '
+        'asked for shrinks with it', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 2048,
+      );
+      final writer = ConferenceWriter(engine: engine);
+      expect(writer.answerTokensFor(WritingKind.blog), 921);
+      expect(writer.answerTokensFor(WritingKind.linkedin), 400);
+      await writer.write(
+        WritingKind.blog,
+        conferenceId: 'conf-1',
+        context: context,
+        sources: [source('a')],
+      );
+      expect(engine.requests.single.maxOutputTokens, 921);
+      expect(engine.requests.single.system, contains('about 614 words'));
+    });
+
+    test('P3-03 no summaries, an empty answer and a context too small are '
+        'refused', () async {
+      final writer = ConferenceWriter(
+        engine: FakeTextGenerationEngine(respond: (_) => '   '),
+      );
+      await expectLater(
+        writer.write(
+          WritingKind.outline,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: const [],
+        ),
+        throwsA(isA<NothingToWriteFromException>()),
+      );
+      await expectLater(
+        writer.write(
+          WritingKind.outline,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [source('a')],
+        ),
+        throwsA(isA<EmptyWritingException>()),
+      );
+      final tiny = ConferenceWriter(
+        engine: FakeTextGenerationEngine(
+          respond: (_) => 'x',
+          contextTokens: 600,
+        ),
+      );
+      await expectLater(
+        tiny.write(
+          WritingKind.outline,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [source('a')],
+        ),
+        throwsStateError,
+      );
+    });
+
+    test('P3-03 Stop cancels the request', () async {
+      final engine = FakeTextGenerationEngine(respond: (_) => 'Draft')
+        ..gate = Completer<void>();
+      final writer = ConferenceWriter(engine: engine);
+      final writing = writer.write(
+        WritingKind.linkedin,
+        conferenceId: 'conf-1',
+        context: context,
+        sources: [source('a')],
+      );
+      final expectation = expectLater(
+        writing,
+        throwsA(isA<TextGenerationCancelledException>()),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await writer.cancel();
+      await expectation;
+    });
+  });
+}

@@ -397,6 +397,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('export-sheet')), findsOneWidget);
   });
+
+  testWidgets('P3-03 conference home has a Write up action beside Export', (
+    tester,
+  ) async {
+    final sample = await SampleConference.build(t);
+    await tester.pumpWidget(
+      subject(
+        tester,
+        ConferenceHomeScreen(
+          conferenceId: sample.conference.id,
+          openRecorder: (context, activity) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Write up'), findsOneWidget);
+  });
   group('FR-EXP-02 ADR-042 sharing on Android and iOS', () {
     bool selected(WidgetTester tester, String label) => tester
         .widget<ChoiceChip>(find.byKey(Key('export-option-$label')))

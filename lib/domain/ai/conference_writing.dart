@@ -1,0 +1,389 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import 'session_material.dart' show estimateTokens;
+import 'session_summary.dart';
+
+/// A piece of writing made from a conference's session summaries (P3-03,
+/// BUILD_GUIDE 15.2). Every kind is a draft for the user to check and edit;
+/// nothing is ever published by the app.
+enum WritingKind {
+  briefing(
+    'briefing',
+    'Briefing note',
+    answerTokens: 700,
+    words: 450,
+    brief:
+        'Write a one-page briefing note for colleagues who did not attend. '
+        'Use these headings: Context, Key findings, Implications for us, '
+        'Recommended actions. Keep each finding short and say which session '
+        'it came from.',
+  ),
+  linkedin(
+    'linkedin',
+    'LinkedIn post',
+    answerTokens: 400,
+    words: 200,
+    brief:
+        'Write a LinkedIn post of 150 to 250 words in the first person, as '
+        'the attendee. Build it around two or three takeaways tied to their '
+        'goals, naming the speaker or session each one came from. Write '
+        'flowing paragraphs: no headings and no bullet points. Plain, warm '
+        'and specific. At most three hashtags, on the last line. No '
+        'confidential content.',
+  ),
+  outline(
+    'outline',
+    'Presentation outline',
+    answerTokens: 800,
+    words: 500,
+    brief:
+        'Write a presentation outline of 10 to 12 slides for the attendee to '
+        'give back at work. One idea per slide. For each slide give a short '
+        'title line starting with "Slide N:", then two or three bullet '
+        'points, then a line starting with "From:" naming the session or '
+        'sessions it comes from.',
+  ),
+  blog(
+    'blog',
+    'Blog draft',
+    answerTokens: 1500,
+    words: 1000,
+    brief:
+        'Write a blog post with a clear argument, a title, a short opening, '
+        'three to five sections with headings, and a closing. Link sections '
+        'to the sessions they draw on. End with a "Sources" list of the '
+        'session titles used.',
+  );
+
+  const WritingKind(
+    this.key,
+    this.label, {
+    required this.answerTokens,
+    required this.words,
+    required this.brief,
+  });
+
+  /// Stable name used in file names; never change it.
+  final String key;
+  final String label;
+
+  /// Answer room when the model's context allows it.
+  final int answerTokens;
+
+  /// Target length at full [answerTokens].
+  final int words;
+  final String brief;
+
+  static WritingKind? fromKey(String key) {
+    for (final k in values) {
+      if (k.key == key) return k;
+    }
+    return null;
+  }
+}
+
+/// One session's saved summary, as material for writing.
+class WritingSource {
+  const WritingSource({
+    required this.activityId,
+    required this.title,
+    required this.summary,
+  });
+
+  final String activityId;
+  final String title;
+  final SessionSummary summary;
+}
+
+/// The conference context every kind is written for.
+class WritingContext {
+  const WritingContext({
+    required this.conferenceName,
+    this.role,
+    this.goals = const [],
+  });
+
+  final String conferenceName;
+
+  /// The attendee's role, for example "Speaker", or null.
+  final String? role;
+
+  /// Goals with priority goals first.
+  final List<String> goals;
+}
+
+/// A draft written by the model, then possibly edited by the user.
+class WritingDraft {
+  WritingDraft({
+    required this.conferenceId,
+    required this.kind,
+    required this.modelId,
+    required DateTime createdAt,
+    required this.text,
+    required this.sourcesFingerprint,
+    required List<String> sessionIds,
+    this.sessionsLeftOut = 0,
+    this.edited = false,
+  }) : createdAt = createdAt.toUtc(),
+       sessionIds = List.unmodifiable(sessionIds) {
+    if (text.trim().isEmpty) throw ArgumentError('Empty draft');
+  }
+
+  final String conferenceId;
+  final WritingKind kind;
+  final String modelId;
+  final DateTime createdAt;
+  final String text;
+
+  /// [writingSourcesFingerprint] of the summaries it was written from; a
+  /// different value now means summaries were added or changed since.
+  final String sourcesFingerprint;
+
+  /// Sessions whose summaries were given to the model.
+  final List<String> sessionIds;
+
+  /// Sessions dropped because the material did not fit the model.
+  final int sessionsLeftOut;
+
+  /// True once the user changed the text.
+  final bool edited;
+
+  WritingDraft withText(String value) => WritingDraft(
+    conferenceId: conferenceId,
+    kind: kind,
+    modelId: modelId,
+    createdAt: createdAt,
+    text: value,
+    sourcesFingerprint: sourcesFingerprint,
+    sessionIds: sessionIds,
+    sessionsLeftOut: sessionsLeftOut,
+    edited: true,
+  );
+
+  Map<String, Object> toJson() => {
+    'schema': 1,
+    'conferenceId': conferenceId,
+    'kind': kind.key,
+    'modelId': modelId,
+    'createdAt': createdAt.toIso8601String(),
+    'text': text,
+    'sourcesFingerprint': sourcesFingerprint,
+    'sessionIds': sessionIds,
+    'sessionsLeftOut': sessionsLeftOut,
+    'edited': edited,
+  };
+
+  factory WritingDraft.fromJson(Object? json) {
+    if (json is! Map<String, dynamic> ||
+        json['schema'] != 1 ||
+        json['conferenceId'] is! String ||
+        json['kind'] is! String ||
+        json['modelId'] is! String ||
+        json['createdAt'] is! String ||
+        json['text'] is! String ||
+        json['sourcesFingerprint'] is! String ||
+        json['sessionIds'] is! List ||
+        json['sessionsLeftOut'] is! int ||
+        json['edited'] is! bool) {
+      throw const FormatException('Invalid writing draft');
+    }
+    final kind = WritingKind.fromKey(json['kind'] as String);
+    final created = DateTime.tryParse(json['createdAt'] as String);
+    final ids = json['sessionIds'] as List;
+    if (kind == null || created == null || ids.any((i) => i is! String)) {
+      throw const FormatException('Invalid writing draft');
+    }
+    try {
+      return WritingDraft(
+        conferenceId: json['conferenceId'] as String,
+        kind: kind,
+        modelId: json['modelId'] as String,
+        createdAt: created,
+        text: json['text'] as String,
+        sourcesFingerprint: json['sourcesFingerprint'] as String,
+        sessionIds: ids.cast<String>(),
+        sessionsLeftOut: json['sessionsLeftOut'] as int,
+        edited: json['edited'] as bool,
+      );
+    } on ArgumentError {
+      throw const FormatException('Invalid writing draft');
+    }
+  }
+}
+
+/// True for a draft written by a 1-billion-parameter model such as Gemma 3
+/// 1B (`gemma-3-1b-it-q4`). In the P3-03 trial it credited points to the
+/// wrong session, so its drafts carry a stronger warning.
+bool isSmallWritingModel(String modelId) =>
+    RegExp(r'(^|[-_])1b([-_]|$)').hasMatch(modelId.toLowerCase());
+
+/// Changes when a summary is added, removed or rewritten, or a title changes.
+String writingSourcesFingerprint(List<WritingSource> sources) {
+  final parts = [
+    for (final s in [
+      ...sources,
+    ]..sort((a, b) => a.activityId.compareTo(b.activityId)))
+      '${s.activityId}|${s.title}|${s.summary.createdAt.toIso8601String()}|'
+          '${s.summary.materialFingerprint}',
+  ];
+  return sha256.convert(utf8.encode(parts.join('\n'))).toString();
+}
+
+/// The system prompt for [kind], asking for about [words] words.
+String writingSystemPrompt(WritingKind kind, int words) =>
+    'You help a conference attendee turn their own session notes into a '
+    'draft they will check and edit before using it.\n'
+    '${kind.brief}\n'
+    'Aim for about $words words.\n'
+    'Rules:\n'
+    '- Use only the session notes given. Do not invent quotations, speakers, '
+    'statistics, companies or outcomes. If the notes do not support a '
+    'point, leave it out.\n'
+    '- Each note starts with a session code such as [S2]. Credit a point '
+    'only to the session whose code it carries. Never present what a '
+    'speaker said or saw as the attendee\'s own experience.\n'
+    '- Keep what a speaker said apart from your own suggestions; mark '
+    'suggestions as suggestions.\n'
+    '- Tie the writing to the attendee\'s goals where the notes allow it.\n'
+    '- Plain British English, short sentences. Use "#" for headings and "-" '
+    'for bullet points where the format has them.\n'
+    '- Start with the writing itself. No greeting, no sign-off, no '
+    'placeholders such as [Your Name], no comments about the draft.';
+
+/// The user turn: conference context, then the fitted session notes.
+String writingPrompt(WritingContext context, List<String> lines) {
+  final goals = context.goals.isEmpty
+      ? 'none given'
+      : context.goals.map((g) => '\n- $g').join();
+  return 'Conference: ${context.conferenceName}\n'
+      'Attendee role: ${context.role ?? 'not given'}\n'
+      'Attendee goals: $goals\n\n'
+      'Session notes, in the order the sessions took place:\n'
+      '${lines.join('\n')}';
+}
+
+/// Session notes as lines, fitted to [budget] tokens (P3-03). Points and
+/// follow-ups are thinned first, evenly, taking from the session with the
+/// most left; then each session's summary is shortened; only then are
+/// whole sessions left out, from the middle of the conference outwards so
+/// its opening and close stay. Returns the lines, the sessions kept and how
+/// many were left out.
+({List<String> lines, List<String> sessionIds, int leftOut}) fitWritingSources(
+  List<WritingSource> sources,
+  int budget,
+) {
+  final blocks = [
+    for (final (i, s) in sources.indexed)
+      _Block(
+        s.activityId,
+        '[S${i + 1}]',
+        'SESSION: ${_oneLine(s.title)}',
+        _oneLine(s.summary.summary),
+        [
+          for (final p in s.summary.points) 'POINT: ${_oneLine(p.text)}',
+          for (final f in s.summary.followUps) 'FOLLOW-UP: ${_oneLine(f.text)}',
+        ],
+      ),
+  ];
+  int total() => blocks.fold(0, (n, b) => n + b.tokens);
+
+  while (total() > budget) {
+    _Block? most;
+    for (final b in blocks) {
+      if (b.items.isNotEmpty &&
+          (most == null || b.items.length > most.items.length)) {
+        most = b;
+      }
+    }
+    if (most == null) break;
+    most.items.removeLast();
+  }
+  for (final cap in const [400, 200, 100]) {
+    if (total() <= budget) break;
+    for (final b in blocks) {
+      if (b.summary.length > cap) b.summary = '${b.summary.substring(0, cap)}…';
+    }
+  }
+  var leftOut = 0;
+  while (total() > budget && blocks.length > 1) {
+    blocks.removeAt(blocks.length ~/ 2);
+    leftOut++;
+  }
+  return (
+    lines: [for (final b in blocks) ...b.lines],
+    sessionIds: [for (final b in blocks) b.activityId],
+    leftOut: leftOut,
+  );
+}
+
+String _oneLine(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+class _Block {
+  _Block(this.activityId, this.code, this.header, this.summary, this.items);
+
+  final String activityId;
+
+  /// `[S1]` for the first session given, so every note names its session.
+  final String code;
+  final String header;
+  String summary;
+  final List<String> items;
+
+  List<String> get lines => [
+    '$code $header',
+    if (summary.isNotEmpty) '$code SUMMARY: $summary',
+    for (final item in items) '$code $item',
+  ];
+
+  int get tokens => lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
+}
+
+final _separator = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');
+final _opening = RegExp(
+  r"^\s*(okay|ok|sure|certainly|of course|here'?s|here is|below is)\b.*:\s*$",
+  caseSensitive: false,
+);
+final _closing = RegExp(
+  r'^\s*(let me know|i hope this|feel free|would you like|do you want)\b',
+  caseSensitive: false,
+);
+final _placeholder = RegExp(
+  r'^\s*[-–—]*\s*\[(your name|name)\]\s*$',
+  caseSensitive: false,
+);
+
+/// Removes what small models add around the writing (P3-03): an opening
+/// "Okay, here's a draft:" line, separator lines at either end, a
+/// "[Your Name]" line and a closing offer such as "Let me know if you'd
+/// like changes". The writing itself is not changed.
+String cleanWritingAnswer(String answer) {
+  final lines = answer.trim().split('\n');
+  bool edge(String l) => l.trim().isEmpty || _separator.hasMatch(l);
+  void trimEnds() {
+    while (lines.isNotEmpty && edge(lines.first)) {
+      lines.removeAt(0);
+    }
+    while (lines.isNotEmpty && edge(lines.last)) {
+      lines.removeLast();
+    }
+  }
+
+  trimEnds();
+  if (lines.length > 1 && _opening.hasMatch(lines.first)) {
+    lines.removeAt(0);
+    trimEnds();
+  }
+  while (lines.length > 1 &&
+      (_closing.hasMatch(lines.last) || _placeholder.hasMatch(lines.last))) {
+    lines.removeLast();
+    trimEnds();
+  }
+  lines.removeWhere(_placeholder.hasMatch);
+  trimEnds();
+  // A removed line in the middle leaves two blank lines; keep one.
+  return lines
+      .join('\n')
+      .replaceAll(RegExp(r'\n[ \t]*\n(?:[ \t]*\n)+'), '\n\n');
+}

@@ -1,0 +1,311 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:attenlume/app/theme/app_theme.dart';
+import 'package:attenlume/data/ai/summary_store.dart';
+import 'package:attenlume/data/ai/writing_store.dart';
+import 'package:attenlume/data/local_database/app_database.dart';
+import 'package:attenlume/data/repositories/activity_repository.dart';
+import 'package:attenlume/data/repositories/conference_repository.dart';
+import 'package:attenlume/data/repositories/repository_providers.dart';
+import 'package:attenlume/domain/ai/conference_writing.dart';
+import 'package:attenlume/domain/ai/text_generation_engine.dart';
+import 'package:attenlume/domain/models/enums.dart';
+import 'package:attenlume/features/summaries/summary_providers.dart';
+import 'package:attenlume/features/writing/conference_writing_screen.dart';
+import 'package:attenlume/features/writing/writing_providers.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../domain/ai/conference_writing_test.dart' show source, summaryOf;
+import '../../fixtures/fake_text_generation_engine.dart';
+
+class _Model implements SummaryModelAccess {
+  _Model(this.engine);
+
+  final FakeTextGenerationEngine? engine;
+
+  @override
+  Future<String?> unavailableReason() async =>
+      engine == null ? 'Download the AI model in Settings > Optional AI' : null;
+
+  @override
+  Future<TextGenerationEngine> open() async => engine!;
+}
+
+/// Keeps drafts in memory, so widget tests need no real file work.
+class _MemoryStore extends WritingStore {
+  _MemoryStore() : super(Directory('unused'));
+
+  final drafts = <WritingKind, WritingDraft>{};
+
+  @override
+  Future<WritingDraft?> load(String conferenceId, WritingKind kind) async =>
+      drafts[kind];
+
+  @override
+  Future<void> save(WritingDraft draft) async => drafts[draft.kind] = draft;
+}
+
+void main() {
+  late AppDatabase db;
+  late ConferenceRepository conferences;
+  late String conferenceId;
+  late _MemoryStore store;
+
+  setUp(() async {
+    db = AppDatabase(NativeDatabase.memory());
+    conferences = ConferenceRepository(db);
+    conferenceId = (await conferences.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+    )).id;
+    store = _MemoryStore();
+  });
+
+  tearDown(() async => db.close());
+
+  WritingMaterial material({
+    int sources = 2,
+    int without = 1,
+    int private = 1,
+  }) => WritingMaterial(
+    context: const WritingContext(conferenceName: 'Samlytics Conference 2026'),
+    sources: [for (var i = 0; i < sources; i++) source('s$i')],
+    withoutSummary: without,
+    privateLeftOut: private,
+  );
+
+  Future<void> pump(
+    WidgetTester tester, {
+    FakeTextGenerationEngine? engine,
+    WritingMaterial? given,
+    bool recording = false,
+  }) async {
+    final m = given ?? material();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          conferenceRepositoryProvider.overrideWithValue(conferences),
+          writingMaterialProvider.overrideWithValue((_) async => m),
+          writingStoreProvider.overrideWithValue(() async => store),
+          summaryModelAccessProvider.overrideWithValue(_Model(engine)),
+          summaryBlockedByRecordingProvider.overrideWithValue(() => recording),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          home: ConferenceWritingScreen(conferenceId: conferenceId),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  String text(WidgetTester tester, String key) =>
+      tester.widget<Text>(find.byKey(Key(key))).data!;
+
+  testWidgets('P3-03 shows what the write-up uses and what is left out', (
+    tester,
+  ) async {
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(
+      text(tester, 'writing-sources'),
+      'Uses the summaries of 2 sessions.',
+    );
+    expect(find.textContaining('1 session has no summary yet'), findsOneWidget);
+    expect(
+      find.textContaining('1 private session is left out'),
+      findsOneWidget,
+    );
+    expect(find.text('Write briefing note'), findsOneWidget);
+  });
+
+  testWidgets('P3-03 writing makes an editable draft, labelled as '
+      'machine-generated, and saves it', (tester) async {
+    final engine = FakeTextGenerationEngine(
+      respond: (_) => '# Briefing\nSmaller teams win.',
+    );
+    await pump(tester, engine: engine);
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+
+    expect(engine.requests, hasLength(1));
+    expect(engine.requests.single.system, contains('LinkedIn'));
+    expect(engine.disposed, isTrue);
+    expect(store.drafts[WritingKind.linkedin]!.text, contains('Smaller teams'));
+    expect(text(tester, 'writing-label'), contains('Machine-generated by'));
+    expect(find.text('Write again'), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('writing-text')),
+      'My own post.',
+    );
+    await tester.pump();
+    await tester.ensureVisible(find.byKey(const Key('writing-save')));
+    await tester.tap(find.byKey(const Key('writing-save')));
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.linkedin]!.text, 'My own post.');
+    expect(store.drafts[WritingKind.linkedin]!.edited, isTrue);
+    expect(text(tester, 'writing-label'), contains('edited by you'));
+  });
+
+  testWidgets('P3-03 each kind keeps its own draft', (tester) async {
+    store.drafts[WritingKind.outline] = WritingDraft(
+      conferenceId: conferenceId,
+      kind: WritingKind.outline,
+      modelId: 'gemma',
+      createdAt: DateTime.utc(2026, 12, 22),
+      text: 'Slide 1: Why it matters',
+      sourcesFingerprint: writingSourcesFingerprint(material().sources),
+      sessionIds: const ['s0', 's1'],
+    );
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(find.byKey(const Key('writing-text')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    expect(find.text('Slide 1: Why it matters'), findsOneWidget);
+    expect(find.byKey(const Key('writing-stale')), findsNothing);
+  });
+
+  testWidgets('P3-03 a draft written before summaries changed says so', (
+    tester,
+  ) async {
+    store.drafts[WritingKind.briefing] = WritingDraft(
+      conferenceId: conferenceId,
+      kind: WritingKind.briefing,
+      modelId: 'gemma',
+      createdAt: DateTime.utc(2026, 12, 22),
+      text: 'Old briefing',
+      sourcesFingerprint: 'older',
+      sessionIds: const ['s0'],
+      sessionsLeftOut: 1,
+    );
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(find.byKey(const Key('writing-stale')), findsOneWidget);
+    expect(text(tester, 'writing-left-out'), contains('1 session did not fit'));
+  });
+
+  testWidgets('P3-03 a small-model draft carries a stronger warning', (
+    tester,
+  ) async {
+    WritingDraft byModel(String modelId) => WritingDraft(
+      conferenceId: conferenceId,
+      kind: WritingKind.briefing,
+      modelId: modelId,
+      createdAt: DateTime.utc(2026, 12, 22),
+      text: 'Briefing',
+      sourcesFingerprint: writingSourcesFingerprint(material().sources),
+      sessionIds: const ['s0', 's1'],
+    );
+    store.drafts[WritingKind.briefing] = byModel('gemma-3-1b-it-q4');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(find.byKey(const Key('writing-small-model')), findsOneWidget);
+    expect(isSmallWritingModel('gemma-4-e2b-q4'), isFalse);
+    expect(isSmallWritingModel('gemma-3-1b-it-q4'), isTrue);
+  });
+
+  testWidgets('P3-03 FR-TRN-03 no writing while a recording runs', (
+    tester,
+  ) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'x');
+    await pump(tester, engine: engine, recording: true);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(text(tester, 'writing-error'), contains('A recording is running'));
+    expect(engine.requests, isEmpty);
+  });
+
+  testWidgets('P3-03 without the AI model it says where to get it', (
+    tester,
+  ) async {
+    await pump(tester);
+    expect(
+      text(tester, 'writing-unavailable'),
+      'Download the AI model in Settings > Optional AI',
+    );
+    expect(find.byKey(const Key('writing-create')), findsNothing);
+  });
+
+  testWidgets('P3-03 with no summaries there is nothing to write from', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: material(sources: 0, without: 3, private: 0),
+    );
+    expect(
+      text(tester, 'writing-sources'),
+      'No session in this conference has a summary yet.',
+    );
+    expect(find.byKey(const Key('writing-create')), findsNothing);
+  });
+
+  testWidgets('P3-03 Stop keeps the old draft and saves nothing', (
+    tester,
+  ) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'New')
+      ..gate = Completer<void>();
+    await pump(tester, engine: engine);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('writing-progress')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-stop')));
+    await tester.pumpAndSettle();
+    expect(store.drafts, isEmpty);
+    expect(find.byKey(const Key('writing-progress')), findsNothing);
+  });
+
+  test('P3-03 material: private sessions are never used, sessions without '
+      'a summary are counted, priority goals come first', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final speaker = await conferences.create(
+      name: 'Samlytics Conference 2026',
+      timezone: 'Europe/London',
+      roleType: RoleType.speaker,
+    );
+    conferenceId = speaker.id;
+    final open = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final private = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+      isPrivate: true,
+    );
+    await activities.create(conferenceId: conferenceId, typeId: typeId);
+    await conferences.addGoal(conferenceId, 'Extra goal');
+    await conferences.addGoal(conferenceId, 'Top goal', priority: 1);
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(summaryOf(open.id));
+    await summaries.save(summaryOf(private.id));
+
+    final container = ProviderContainer(
+      overrides: [
+        conferenceRepositoryProvider.overrideWithValue(conferences),
+        activityRepositoryProvider.overrideWithValue(activities),
+        summaryStoreProvider.overrideWithValue(() async => summaries),
+      ],
+    );
+    addTearDown(container.dispose);
+    final m = (await container.read(writingMaterialProvider)(conferenceId))!;
+    expect(m.sources.map((s) => s.activityId), [open.id]);
+    expect(m.privateLeftOut, 1);
+    expect(m.withoutSummary, 1);
+    expect(m.context.goals, ['Top goal', 'Extra goal']);
+    expect(m.context.role, 'Speaker');
+    expect(m.context.conferenceName, 'Samlytics Conference 2026');
+  });
+}

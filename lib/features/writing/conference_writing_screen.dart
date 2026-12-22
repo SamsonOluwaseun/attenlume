@@ -1,0 +1,461 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/theme/tokens.dart';
+import '../../data/repositories/repository_providers.dart';
+import '../../domain/ai/conference_writing.dart';
+import '../../domain/ai/text_generation_engine.dart';
+import '../../domain/services/conference_writer.dart';
+import '../summaries/summary_providers.dart';
+import 'writing_providers.dart';
+
+/// Write up a conference (P3-03): a briefing note, LinkedIn post,
+/// presentation outline or blog draft, written on this device from the
+/// session summaries. The draft is editable and copied by the user; the app
+/// never publishes anything.
+class ConferenceWritingScreen extends ConsumerStatefulWidget {
+  const ConferenceWritingScreen({super.key, required this.conferenceId});
+
+  final String conferenceId;
+
+  @override
+  ConsumerState<ConferenceWritingScreen> createState() =>
+      _ConferenceWritingScreenState();
+}
+
+class _ConferenceWritingScreenState
+    extends ConsumerState<ConferenceWritingScreen> {
+  static const _recordingMessage =
+      'A recording is running. Writing waits until it stops, so the '
+      'recording keeps the processor.';
+
+  bool _loading = true;
+  WritingMaterial? _material;
+  String? _unavailable;
+  WritingKind _kind = WritingKind.briefing;
+  WritingDraft? _draft;
+  bool _draftUnreadable = false;
+  final _text = TextEditingController();
+  bool _dirty = false;
+
+  ConferenceWriter? _writer;
+  bool _running = false;
+  int _run = 0;
+  double? _progress;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _text.addListener(() {
+      final dirty = _draft != null && _text.text != _draft!.text;
+      if (dirty != _dirty) setState(() => _dirty = dirty);
+    });
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    // Leaving stops writing in progress; nothing is saved.
+    unawaited(_writer?.cancel());
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final material = await ref.read(writingMaterialProvider)(
+      widget.conferenceId,
+    );
+    final unavailable = await ref
+        .read(summaryModelAccessProvider)
+        .unavailableReason();
+    if (!mounted) return;
+    setState(() {
+      _material = material;
+      _unavailable = unavailable;
+      _loading = false;
+    });
+    await _loadDraft();
+  }
+
+  Future<void> _loadDraft() async {
+    final kind = _kind;
+    WritingDraft? draft;
+    var unreadable = false;
+    try {
+      draft = await (await ref.read(
+        writingStoreProvider,
+      )()).load(widget.conferenceId, kind);
+    } on Object {
+      unreadable = true;
+    }
+    if (!mounted || kind != _kind) return;
+    setState(() {
+      _draft = draft;
+      _draftUnreadable = unreadable;
+      _text.text = draft?.text ?? '';
+      _dirty = false;
+    });
+  }
+
+  void _choose(WritingKind kind) {
+    if (_running || kind == _kind) return;
+    setState(() {
+      _kind = kind;
+      _draft = null;
+      _error = null;
+      _text.text = '';
+    });
+    unawaited(_loadDraft());
+  }
+
+  bool _recording() => ref.read(summaryBlockedByRecordingProvider)();
+
+  Future<void> _write() async {
+    final material = _material;
+    if (material == null || material.sources.isEmpty || _running) return;
+    if (_recording()) {
+      setState(() => _error = _recordingMessage);
+      return;
+    }
+    final kind = _kind;
+    final run = ++_run;
+    bool current() => mounted && run == _run;
+    setState(() {
+      _running = true;
+      _error = null;
+      _progress = null;
+    });
+    TextGenerationEngine? engine;
+    try {
+      engine = await ref.read(summaryModelAccessProvider).open();
+      if (!current()) return;
+      // Loading can take long enough for a recording to start.
+      if (_recording()) {
+        _fail(_recordingMessage);
+        return;
+      }
+      final writer = ConferenceWriter(engine: engine);
+      setState(() => _writer = writer);
+      final draft = await writer.write(
+        kind,
+        conferenceId: widget.conferenceId,
+        context: material.context,
+        sources: material.sources,
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+      );
+      if (!current()) return;
+      // The conference may have been deleted meanwhile.
+      if (await ref
+              .read(conferenceRepositoryProvider)
+              .get(widget.conferenceId) ==
+          null) {
+        return;
+      }
+      await (await ref.read(writingStoreProvider)()).save(draft);
+      if (!current() || kind != _kind) return;
+      setState(() {
+        _draft = draft;
+        _draftUnreadable = false;
+        _text.text = draft.text;
+        _dirty = false;
+      });
+    } on TextGenerationCancelledException {
+      // Stopped by the user or by leaving; the old draft stays.
+    } on Object {
+      if (current()) {
+        _fail(
+          'The draft could not be written. Your session summaries are '
+          'unchanged. Try again.',
+        );
+      }
+    } finally {
+      unawaited(engine?.dispose());
+      if (current()) {
+        setState(() {
+          _writer = null;
+          _running = false;
+        });
+      }
+    }
+  }
+
+  void _stop() {
+    final writer = _writer;
+    if (writer != null) {
+      unawaited(writer.cancel());
+      return;
+    }
+    // Still loading the model: drop the run; its result is discarded.
+    setState(() {
+      _run++;
+      _running = false;
+      _progress = null;
+    });
+  }
+
+  void _fail(String message) {
+    if (mounted) setState(() => _error = message);
+  }
+
+  Future<void> _saveEdits() async {
+    final draft = _draft;
+    if (draft == null || _text.text.trim().isEmpty) return;
+    final edited = draft.withText(_text.text);
+    try {
+      await (await ref.read(writingStoreProvider)()).save(edited);
+    } on Object {
+      _fail('Your changes could not be saved. Copy them before leaving.');
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _draft = edited;
+      _dirty = false;
+      _error = null;
+    });
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(const SnackBar(content: Text('Changes saved')));
+  }
+
+  Future<void> _copy() async {
+    await Clipboard.setData(ClipboardData(text: _text.text));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Copied. Check it before you share it.')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    return Scaffold(
+      appBar: AppBar(title: const Text('Write up')),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _material == null
+          ? const Center(child: Text('Conference not found'))
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(TokenSpace.space4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Turn your session summaries into a draft to check, edit '
+                    'and share yourself. It is written on this device; nothing '
+                    'is sent anywhere or posted for you.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: TokenSpace.space4),
+                  Wrap(
+                    spacing: TokenSpace.space2,
+                    runSpacing: TokenSpace.space2,
+                    children: [
+                      for (final kind in WritingKind.values)
+                        ChoiceChip(
+                          key: Key('writing-kind-${kind.key}'),
+                          label: Text(kind.label),
+                          selected: kind == _kind,
+                          onSelected: _running ? null : (_) => _choose(kind),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: TokenSpace.space4),
+                  ..._sourceRows(muted),
+                  if (_running) ..._progressRows(theme),
+                  if (_error case final error?) ...[
+                    Text(
+                      error,
+                      key: const Key('writing-error'),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    ),
+                    const SizedBox(height: TokenSpace.space3),
+                  ],
+                  ..._actionRows(theme),
+                  if (_draft != null) ..._draftRows(theme, muted, _draft!),
+                ],
+              ),
+            ),
+    );
+  }
+
+  List<Widget> _sourceRows(TextStyle? muted) {
+    final m = _material!;
+    final n = m.sources.length;
+    final notes = <String>[
+      if (m.withoutSummary > 0)
+        '${m.withoutSummary} ${m.withoutSummary == 1 ? 'session has' : 'sessions have'} '
+            'no summary yet. Make one on the session\'s Summary tab to '
+            'include it.',
+      if (m.privateLeftOut > 0)
+        '${m.privateLeftOut} private '
+            '${m.privateLeftOut == 1 ? 'session is' : 'sessions are'} left '
+            'out.',
+      if (m.unreadable > 0)
+        '${m.unreadable} ${m.unreadable == 1 ? 'summary' : 'summaries'} '
+            'could not be read and ${m.unreadable == 1 ? 'is' : 'are'} left '
+            'out.',
+    ];
+    return [
+      Text(
+        n == 0
+            ? 'No session in this conference has a summary yet.'
+            : 'Uses the summaries of $n ${n == 1 ? 'session' : 'sessions'}.',
+        key: const Key('writing-sources'),
+      ),
+      for (final note in notes) Text(note, style: muted),
+      const SizedBox(height: TokenSpace.space3),
+    ];
+  }
+
+  List<Widget> _progressRows(ThemeData theme) => [
+    LinearProgressIndicator(
+      key: const Key('writing-progress'),
+      value: _progress,
+      semanticsLabel: 'Writing',
+    ),
+    const SizedBox(height: TokenSpace.space2),
+    Text(
+      _writer == null
+          ? 'Loading the AI model. This can take a minute.'
+          : 'Writing on this device. On a phone this can take a few '
+                'minutes; stay on this screen.',
+      style: theme.textTheme.bodyMedium,
+    ),
+    Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: TextButton(
+        key: const Key('writing-stop'),
+        onPressed: _stop,
+        child: const Text('Stop'),
+      ),
+    ),
+    const SizedBox(height: TokenSpace.space3),
+  ];
+
+  List<Widget> _actionRows(ThemeData theme) {
+    if (_running) return const [];
+    if (_unavailable case final reason?) {
+      return [
+        Text(
+          reason,
+          key: const Key('writing-unavailable'),
+          style: theme.textTheme.bodyMedium,
+        ),
+      ];
+    }
+    if (_material!.sources.isEmpty) return const [];
+    return [
+      if (_draftUnreadable)
+        Padding(
+          padding: const EdgeInsets.only(bottom: TokenSpace.space2),
+          child: Text(
+            'The saved draft could not be read. Writing a new one replaces '
+            'it.',
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: FilledButton.icon(
+          key: const Key('writing-create'),
+          onPressed: _write,
+          icon: const Icon(Icons.auto_awesome_outlined),
+          label: Text(
+            _draft == null
+                ? 'Write ${_kind.label.toLowerCase()}'
+                : 'Write again',
+          ),
+        ),
+      ),
+      if (_draft != null)
+        Padding(
+          padding: const EdgeInsets.only(top: TokenSpace.space1),
+          child: Text(
+            'Writing again replaces this draft, including your changes.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
+      const SizedBox(height: TokenSpace.space4),
+    ];
+  }
+
+  List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
+    final stale =
+        d.sourcesFingerprint != writingSourcesFingerprint(_material!.sources);
+    return [
+      Text(
+        'Machine-generated by ${d.modelId}${d.edited ? ', edited by you' : ''}. '
+        'It may be wrong; check it against your sessions before sharing.',
+        key: const Key('writing-label'),
+        style: muted,
+      ),
+      if (isSmallWritingModel(d.modelId))
+        Text(
+          'Written by the small model, which can credit a point to the '
+          'wrong session or add things that were not said. Check every '
+          'point.',
+          key: const Key('writing-small-model'),
+          style: muted,
+        ),
+      if (stale)
+        Text(
+          'Session summaries changed after this was written. Write again to '
+          'include the changes.',
+          key: const Key('writing-stale'),
+          style: muted,
+        ),
+      if (d.sessionsLeftOut > 0)
+        Text(
+          '${d.sessionsLeftOut} ${d.sessionsLeftOut == 1 ? 'session' : 'sessions'} '
+          'did not fit the AI model and ${d.sessionsLeftOut == 1 ? 'was' : 'were'} '
+          'left out.',
+          key: const Key('writing-left-out'),
+          style: muted,
+        ),
+      const SizedBox(height: TokenSpace.space3),
+      TextField(
+        key: const Key('writing-text'),
+        controller: _text,
+        maxLines: null,
+        minLines: 8,
+        keyboardType: TextInputType.multiline,
+        decoration: InputDecoration(
+          labelText: _kind.label,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+      const SizedBox(height: TokenSpace.space3),
+      Wrap(
+        spacing: TokenSpace.space2,
+        runSpacing: TokenSpace.space2,
+        children: [
+          OutlinedButton.icon(
+            key: const Key('writing-copy'),
+            onPressed: _text.text.trim().isEmpty ? null : _copy,
+            icon: const Icon(Icons.copy_outlined),
+            label: const Text('Copy'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('writing-save'),
+            onPressed: _dirty && _text.text.trim().isNotEmpty
+                ? _saveEdits
+                : null,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('Save changes'),
+          ),
+        ],
+      ),
+    ];
+  }
+}

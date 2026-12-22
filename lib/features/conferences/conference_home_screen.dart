@@ -25,6 +25,7 @@ import '../capture/recording_screen.dart';
 import '../export/export_sheet.dart';
 import '../playback_review/review_screen.dart' show openReview;
 import '../storage_manager/storage_manager_screen.dart';
+import '../writing/conference_writing_screen.dart';
 import 'activity_detail_sheet.dart';
 import 'conference_delete_dialog.dart';
 import 'conference_wizard_screen.dart';
@@ -389,6 +390,16 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
       appBar: AppBar(
         title: Text(conf.name),
         actions: [
+          IconButton(
+            key: const Key('write-up-conference-button'),
+            icon: const Icon(Icons.edit_note_rounded),
+            tooltip: 'Write up',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => ConferenceWritingScreen(conferenceId: conf.id),
+              ),
+            ),
+          ),
           IconButton(
             key: const Key('export-conference-button'),
             icon: const Icon(Icons.ios_share_rounded),
