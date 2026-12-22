@@ -312,7 +312,16 @@ String writingPrompt(WritingContext context, List<String> lines) {
       if (b.summary.length > cap) b.summary = '${b.summary.substring(0, cap)}…';
     }
   }
+  // A session thinned down to its title alone gives the model nothing to
+  // write from: it is left out, not sent as a bare heading (Codex review
+  // round 15).
   var leftOut = 0;
+  bool empty(_Block b) => b.summary.isEmpty && b.items.isEmpty;
+  leftOut += blocks.where(empty).length;
+  blocks.removeWhere(empty);
+  if (blocks.isEmpty) {
+    return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut);
+  }
   while (total() > budget && blocks.length > 1) {
     blocks.removeAt(blocks.length ~/ 2);
     leftOut++;
@@ -330,8 +339,8 @@ String writingPrompt(WritingContext context, List<String> lines) {
       final keep = b.summary.length - (total() - budget) * 4 - 4;
       b.summary = keep > 20 ? '${b.summary.substring(0, keep)}…' : '';
     }
-    if (b.summary.isEmpty && b.items.isEmpty) {
-      return (lines: <String>[], sessionIds: <String>[], leftOut: 0);
+    if (empty(b)) {
+      return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut + 1);
     }
   }
   return (

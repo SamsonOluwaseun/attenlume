@@ -115,6 +115,26 @@ void main() {
       expect(fitted.lines.join(' '), contains('zzzz'));
     });
 
+    test('P3-03 sessions thinned to their titles alone are left out, and '
+        'with none left nothing is written (Codex review round 15)', () {
+      List<WritingSource> pointsOnly() => [
+        for (final id in ['a', 'b', 'c'])
+          source(id, summary: summaryOf(id, text: '', points: 3)),
+      ];
+      final none = fitWritingSources(pointsOnly(), 12);
+      expect(none.lines, isEmpty);
+      expect(none.sessionIds, isEmpty);
+      expect(none.leftOut, 3);
+      // A session with summary text survives; the bare ones are counted out.
+      final mixed = fitWritingSources([
+        ...pointsOnly(),
+        source('d', summary: summaryOf('d', text: 'Real content.')),
+      ], 30);
+      expect(mixed.sessionIds, ['d']);
+      expect(mixed.leftOut, 3);
+      expect(mixed.lines.every((l) => l.startsWith('[S4]')), isTrue);
+    });
+
     test('P3-03 a session cut down to its title alone is not written from '
         '(Codex review round 8)', () {
       final fitted = fitWritingSources([
