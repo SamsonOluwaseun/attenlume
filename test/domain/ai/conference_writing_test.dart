@@ -149,6 +149,20 @@ void main() {
       );
     });
 
+    test('P3-03 keeps a closing question to readers, removes an offer to '
+        'revise (Codex review round 5)', () {
+      const kept =
+          'Smaller teams win.\n\nWould you like to see this in your '
+          'industry?';
+      expect(cleanWritingAnswer(kept), kept);
+      expect(
+        cleanWritingAnswer(
+          'Smaller teams win.\n\nWould you like me to refine this further?',
+        ),
+        'Smaller teams win.',
+      );
+    });
+
     test('P3-03 leaves real writing alone', () {
       const draft =
           '# Briefing\n\nHere is what we learned:\n- One\n- Two\n\n'
@@ -196,6 +210,11 @@ void main() {
         throwsFormatException,
       );
       expect(() => WritingDraft.fromJson('nope'), throwsFormatException);
+      // No sessions would skip the privacy check (Codex review round 5).
+      expect(
+        () => WritingDraft.fromJson({...json, 'sessionIds': <String>[]}),
+        throwsFormatException,
+      );
     });
 
     test('P3-03 the sources fingerprint changes when a summary is '

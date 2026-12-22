@@ -78,6 +78,18 @@ void main() {
     );
   });
 
+  test('P3-03 loading checks the folders too: a file in the writing '
+      "folder's place is refused (Codex review round 5)", () async {
+    Directory(p.join(media.path, 'conferences', 'conf-1'))
+        .createSync(recursive: true);
+    File(p.join(media.path, 'conferences', 'conf-1', 'writing'))
+        .writeAsStringSync('not a folder');
+    await expectLater(
+      store.load('conf-1', WritingKind.briefing),
+      throwsA(isA<FileSystemException>()),
+    );
+  });
+
   test('P3-03 identifiers that could leave the folder are refused', () async {
     await expectLater(
       store.load('../escape', WritingKind.briefing),

@@ -46,6 +46,26 @@ class WritingStore {
   /// be read as a draft; saving a new one replaces it.
   Future<WritingDraft?> load(String conferenceId, WritingKind kind) async {
     final file = _file(conferenceId, kind);
+    // Folders on the way are checked as when saving: a link or file in a
+    // folder's place is refused, never followed out of the conference.
+    final writing = _directory(conferenceId);
+    for (final directory in [
+      _mediaRoot,
+      writing.parent.parent,
+      writing.parent,
+      writing,
+    ]) {
+      final type = await FileSystemEntity.type(
+        directory.path,
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.notFound) return null;
+      if (type != FileSystemEntityType.directory) {
+        throw const FileSystemException(
+          'Writing folders must not be links or files',
+        );
+      }
+    }
     if (await FileSystemEntity.type(file.path, followLinks: false) !=
         FileSystemEntityType.file) {
       return null;

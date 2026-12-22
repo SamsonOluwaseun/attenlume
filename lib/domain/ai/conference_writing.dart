@@ -129,6 +129,9 @@ class WritingDraft {
   }) : createdAt = createdAt.toUtc(),
        sessionIds = List.unmodifiable(sessionIds) {
     if (text.trim().isEmpty) throw ArgumentError('Empty draft');
+    // Every draft is written from at least one session; an empty list would
+    // let a draft skip the privacy check that compares its sessions.
+    if (this.sessionIds.isEmpty) throw ArgumentError('Draft without sessions');
   }
 
   final String conferenceId;
@@ -378,8 +381,12 @@ final _opening = RegExp(
   r"^\s*(okay|ok|sure|certainly|of course|here'?s|here is|below is)\b.*:\s*$",
   caseSensitive: false,
 );
+
+/// Only offers about the draft itself ("Let me know if you'd like changes",
+/// "Would you like me to refine this?"). A closing question to readers,
+/// such as "Would you like to see this in your industry?", stays.
 final _closing = RegExp(
-  r'^\s*(let me know|i hope this|feel free|would you like|do you want)\b',
+  r"^\s*(let me know\b|i hope this (helps|works|is)\b|feel free to (ask|let|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
   caseSensitive: false,
 );
 final _placeholder = RegExp(
