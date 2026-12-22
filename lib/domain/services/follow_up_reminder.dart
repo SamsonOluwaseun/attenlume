@@ -98,6 +98,13 @@ DateTime localDateTimeToUtc({
   return tz.TZDateTime(location, year, month, day, hour, minute).toUtc();
 }
 
+/// Converts a UTC instant to wall-clock date/time in [timezone], using the
+/// same IANA lookup and UTC fallback as [localDateTimeToUtc].
+tz.TZDateTime utcToLocalDateTime(DateTime utc, {required String timezone}) {
+  final location = _resolveLocation(timezone);
+  return tz.TZDateTime.from(utc.toUtc(), location);
+}
+
 /// Deterministic non-negative 32-bit notification ID for [activityId], offset
 /// well clear of `RecordingForegroundService.NOTIFICATION_ID` (1001).
 int followUpNotificationId(String activityId) {

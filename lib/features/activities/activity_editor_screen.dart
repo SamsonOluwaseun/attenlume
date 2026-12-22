@@ -356,24 +356,37 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
       }
 
       if (mounted) {
-        if (scheduleStatus == ReminderScheduleStatus.permissionDenied) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Reminder saved. Notifications are off, so it will show in '
-                'your Follow-ups list without an alert.',
+        switch (scheduleStatus) {
+          case ReminderScheduleStatus.permissionDenied:
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Reminder saved. Notifications are off, so it will show in '
+                  'your Follow-ups list without an alert.',
+                ),
               ),
-            ),
-          );
-        } else if (scheduleStatus == ReminderScheduleStatus.unsupported) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Reminder saved. Alerts are not available on this platform, so '
-                'it will show in your Follow-ups list.',
+            );
+          case ReminderScheduleStatus.unsupported:
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Reminder saved. Alerts are not available on this platform, so '
+                  'it will show in your Follow-ups list.',
+                ),
               ),
-            ),
-          );
+            );
+          case ReminderScheduleStatus.expired:
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'That reminder time has already passed, so no alert was '
+                  'scheduled. Choose a future time to get an alert.',
+                ),
+              ),
+            );
+          case ReminderScheduleStatus.scheduled:
+          case null:
+            break;
         }
         Navigator.of(context).pop(saved);
       }

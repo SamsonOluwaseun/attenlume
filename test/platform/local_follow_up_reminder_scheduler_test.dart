@@ -165,4 +165,54 @@ void main() {
     expect(plugin.cancelledIds, [followUpNotificationId('act-2')]);
     expect(plugin.scheduledCalls, isEmpty);
   });
+
+  test('P3-05 FR-ACT-08 schedule cancels notification and returns expired when time passes during permission prompt', () async {
+    final plugin = _FakeNotificationsPlugin();
+    var now = DateTime.utc(2026, 11, 4, 10, 0);
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      permissionCheck: ({required requestPermission}) async {
+        // Simulate the permission dialog being left open past the reminder time.
+        now = DateTime.utc(2026, 11, 4, 10, 2);
+        return true;
+      },
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final act = _activity(
+      'act-3',
+      reminderUtc: DateTime.utc(2026, 11, 4, 10, 1),
+    );
+    final status = await scheduler.schedule(act, requestPermission: true);
+    expect(status, ReminderScheduleStatus.expired);
+    expect(plugin.cancelledIds, [followUpNotificationId('act-3')]);
+    expect(plugin.scheduledCalls, isEmpty);
+  });
+
+  test('P3-05 FR-ACT-08 schedule returns expired without prompting when reminder time is already in the past', () async {
+    final plugin = _FakeNotificationsPlugin();
+    var permissionPrompted = false;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      permissionCheck: ({required requestPermission}) async {
+        permissionPrompted = true;
+        return true;
+      },
+      clock: () => DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    addTearDown(scheduler.dispose);
+
+    final act = _activity(
+      'act-4',
+      reminderUtc: DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    final status = await scheduler.schedule(act, requestPermission: true);
+    expect(status, ReminderScheduleStatus.expired);
+    expect(permissionPrompted, isFalse);
+    expect(plugin.cancelledIds, [followUpNotificationId('act-4')]);
+    expect(plugin.scheduledCalls, isEmpty);
+  });
 }

@@ -43,8 +43,8 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
 
   Future<void> _pickCustom(BuildContext context) async {
     final baseUtc = currentReminderUtc ?? nowUtc.add(const Duration(hours: 1));
-    final localBase = baseUtc.toLocal();
-    final today = nowUtc.toLocal();
+    final localBase = utcToLocalDateTime(baseUtc, timezone: timezone);
+    final today = utcToLocalDateTime(nowUtc, timezone: timezone);
     final firstDate = DateTime(today.year, today.month, today.day);
     final initialDate = DateTime(
       localBase.year,
@@ -61,6 +61,7 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
       initialDate: safeInitialDate,
       firstDate: firstDate,
       lastDate: lastDate,
+      currentDate: firstDate,
     );
     if (pickedDate == null || !context.mounted) return;
 

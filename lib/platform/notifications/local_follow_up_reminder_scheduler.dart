@@ -203,6 +203,16 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
     try {
       await _configureLocalTimezone();
+      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.local);
+      tz.TZDateTime nowInLocal() => _clock != null
+          ? tz.TZDateTime.from(_clock().toUtc(), tz.local)
+          : tz.TZDateTime.now(tz.local);
+
+      if (!scheduledDate.isAfter(nowInLocal())) {
+        await cancel(activity.id);
+        return ReminderScheduleStatus.expired;
+      }
+
       final permitted = await _ensurePermission(
         requestPermission: requestPermission,
       );
@@ -213,13 +223,9 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         return ReminderScheduleStatus.permissionDenied;
       }
 
-      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.local);
-      final now = _clock != null
-          ? tz.TZDateTime.from(_clock().toUtc(), tz.local)
-          : tz.TZDateTime.now(tz.local);
-      if (!scheduledDate.isAfter(now)) {
+      if (!scheduledDate.isAfter(nowInLocal())) {
         await cancel(activity.id);
-        return ReminderScheduleStatus.scheduled;
+        return ReminderScheduleStatus.expired;
       }
 
       const details = NotificationDetails(

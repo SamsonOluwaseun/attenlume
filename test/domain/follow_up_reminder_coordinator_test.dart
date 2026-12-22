@@ -334,4 +334,71 @@ void main() {
     expect(scheduler.events.contains('schedule:${toArchive.id}'), isFalse);
     expect(scheduler.activeScheduledIds, {firstId});
   });
+
+  test('P3-05 FR-ACT-08 setReminder returns expired and cancels stale notification for past time', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+    );
+
+    final future = DateTime.utc(2026, 11, 5, 9, 0);
+    expect(
+      await coordinator.setReminder(act.id, future),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(scheduler.activeScheduledIds, {act.id});
+
+    scheduler.clearLog();
+    final past = DateTime.utc(2026, 11, 4, 9, 0);
+    final status = await coordinator.setReminder(act.id, past);
+    expect(status, ReminderScheduleStatus.expired);
+    expect(scheduler.cancelled, [act.id]);
+    expect(scheduler.activeScheduledIds, isEmpty);
+  });
+
+  test(
+    'P3-05 FR-ACT-08 setReminder propagates expired status from scheduler',
+    () async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        followUpText: 'Send brochure',
+      );
+      scheduler.scheduleResult = ReminderScheduleStatus.expired;
+
+      final status = await coordinator.setReminder(
+        act.id,
+        DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      expect(status, ReminderScheduleStatus.expired);
+    },
+  );
+
+  test('P3-05 FR-ACT-08 syncActivityAfterEdit returns expired only when edited reminder is in the past', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Send brochure',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 9, 0),
+    );
+
+    final editedStatus = await coordinator.syncActivityAfterEdit(
+      act,
+      requestPermission: true,
+    );
+    expect(editedStatus, ReminderScheduleStatus.expired);
+    expect(scheduler.cancelled, [act.id]);
+
+    scheduler.clearLog();
+    final nonEditedStatus = await coordinator.syncActivityAfterEdit(
+      act,
+      requestPermission: false,
+    );
+    expect(nonEditedStatus, isNull);
+    expect(scheduler.cancelled, [act.id]);
+  });
 }

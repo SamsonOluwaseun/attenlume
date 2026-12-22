@@ -106,27 +106,37 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
         .read(followUpReminderCoordinatorProvider)
         .setReminder(act.id, picked);
     if (!mounted) return;
-    if (status == ReminderScheduleStatus.permissionDenied) {
-      setState(() => _notificationsOff = true);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Reminder saved. Notifications are off, so it will show in your '
-            'Follow-ups list without an alert.',
+    switch (status) {
+      case ReminderScheduleStatus.permissionDenied:
+        setState(() => _notificationsOff = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Reminder saved. Notifications are off, so it will show in your '
+              'Follow-ups list without an alert.',
+            ),
           ),
-        ),
-      );
-    } else if (status == ReminderScheduleStatus.unsupported) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Reminder saved. Alerts are not available on this platform, so it '
-            'will show in your Follow-ups list.',
+        );
+      case ReminderScheduleStatus.unsupported:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Reminder saved. Alerts are not available on this platform, so it '
+              'will show in your Follow-ups list.',
+            ),
           ),
-        ),
-      );
-    } else if (status == ReminderScheduleStatus.scheduled) {
-      setState(() => _notificationsOff = false);
+        );
+      case ReminderScheduleStatus.expired:
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'That reminder time has already passed, so no alert was '
+              'scheduled. Choose a future time to get an alert.',
+            ),
+          ),
+        );
+      case ReminderScheduleStatus.scheduled:
+        setState(() => _notificationsOff = false);
     }
     await _refreshSummary();
   }

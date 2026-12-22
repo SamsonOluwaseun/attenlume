@@ -109,6 +109,27 @@ void main() {
       // Monday 30 March 2026 09:00 BST == 08:00 UTC.
       expect(nextMon, DateTime.utc(2026, 3, 30, 8, 0));
     });
+
+    test('P3-05 FR-ACT-08 utcToLocalDateTime and localDateTimeToUtc round-trip exact instants', () {
+      final instant = DateTime.utc(2026, 11, 5, 14, 30);
+      for (final tzName in [
+        'Asia/Tokyo',
+        'Pacific/Honolulu',
+        'Europe/London',
+        'Invalid/Zone',
+      ]) {
+        final local = utcToLocalDateTime(instant, timezone: tzName);
+        final roundTripped = localDateTimeToUtc(
+          year: local.year,
+          month: local.month,
+          day: local.day,
+          hour: local.hour,
+          minute: local.minute,
+          timezone: tzName,
+        );
+        expect(roundTripped, instant, reason: 'timezone=$tzName');
+      }
+    });
   });
 
   group('P3-05 FR-ACT-08 notification title, id, payload and sorting', () {

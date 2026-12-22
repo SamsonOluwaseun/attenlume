@@ -12,6 +12,7 @@ import 'package:attenlume/features/activities/activity_editor_screen.dart';
 import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/conferences/activity_detail_sheet.dart';
 import 'package:attenlume/features/conferences/conference_home_screen.dart';
+import 'package:attenlume/features/reminders/follow_up_reminder_picker.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -354,6 +355,210 @@ void main() {
         find.byKey(const Key('follow-up-reminder-display')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 custom reminder picker uses supplied timezone for initial date, time and minimum date',
+    (tester) async {
+      final nowUtc = DateTime.utc(2026, 11, 4, 22, 30);
+      final currentReminderUtc = DateTime.utc(2026, 11, 5, 14, 30);
+      final cases = <(String, DateTime)>[
+        // In Asia/Tokyo (+9), 2026-11-04 22:30 UTC is 2026-11-05 07:30.
+        ('Asia/Tokyo', DateTime(2026, 11, 5)),
+        // In Pacific/Honolulu (-10), 2026-11-04 22:30 UTC is 2026-11-04 12:30.
+        ('Pacific/Honolulu', DateTime(2026, 11, 4)),
+      ];
+
+      for (final (tzName, expectedFirstDate) in cases) {
+        DateTime? pickedExisting;
+        await tester.pumpWidget(
+          wrap(
+            tester: tester,
+            child: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-picker'),
+                  onPressed: () async {
+                    pickedExisting = await showFollowUpReminderPicker(
+                      context,
+                      nowUtc: nowUtc,
+                      timezone: tzName,
+                      currentReminderUtc: currentReminderUtc,
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('open-picker')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('reminder-preset-custom')));
+        await tester.pumpAndSettle();
+
+        final calendar = tester.widget<CalendarDatePicker>(
+          find.byType(CalendarDatePicker),
+        );
+        expect(calendar.firstDate, expectedFirstDate, reason: 'tz=$tzName');
+        expect(
+          calendar.initialDate,
+          DateTime(2026, 11, 5),
+          reason: 'tz=$tzName',
+        );
+
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(pickedExisting, currentReminderUtc, reason: 'tz=$tzName');
+
+        // Also check the default (nowUtc + 1h) when no current reminder exists.
+        DateTime? pickedDefault;
+        await tester.pumpWidget(
+          wrap(
+            tester: tester,
+            child: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-picker-default'),
+                  onPressed: () async {
+                    pickedDefault = await showFollowUpReminderPicker(
+                      context,
+                      nowUtc: nowUtc,
+                      timezone: tzName,
+                    );
+                  },
+                  child: const Text('Open default'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('open-picker-default')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('reminder-preset-custom')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+
+        expect(
+          pickedDefault,
+          DateTime.utc(2026, 11, 4, 23, 30),
+          reason: 'tz=$tzName',
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityDetailSheet tells user to choose a future time when scheduling expires',
+    (tester) async {
+      scheduler.status = ReminderScheduleStatus.expired;
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Stand chat',
+        followUpText: 'Send link',
+      );
+      final summary = (await t.activities.getSummary(act.id))!;
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: ActivityDetailSheet(
+              summary: summary,
+              timezone: 'Europe/London',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('follow-up-remind-me-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      final snackBarText = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(Text),
+      );
+      expect(snackBarText, findsOneWidget);
+      final message = tester.widget<Text>(snackBarText).data!;
+      expect(message, contains('already passed'));
+      expect(message, contains('Choose a future time'));
+      expect(message, isNot(contains('\u2014')));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen tells user to choose a future time when scheduling expires',
+    (tester) async {
+      scheduler.status = ReminderScheduleStatus.expired;
+      final conf = await t.conference();
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-editor'),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<Activity>(
+                      builder: (_) =>
+                          ActivityEditorScreen(conferenceId: conf.id),
+                    ),
+                  );
+                },
+                child: const Text('New activity'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-editor')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-follow-up-field')),
+        'Share report',
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.tap(remindButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final snackBarText = find.descendant(
+        of: find.byType(SnackBar),
+        matching: find.byType(Text),
+      );
+      expect(snackBarText, findsOneWidget);
+      final message = tester.widget<Text>(snackBarText).data!;
+      expect(message, contains('already passed'));
+      expect(message, contains('Choose a future time'));
+      expect(message, isNot(contains('\u2014')));
     },
   );
 }

@@ -57,9 +57,17 @@ class FollowUpReminderCoordinator {
     String activityId,
     DateTime reminderUtc,
   ) => _synchronized(() async {
-    await activities.setFollowUpReminder(activityId, reminderUtc.toUtc());
+    final utc = reminderUtc.toUtc();
+    await activities.setFollowUpReminder(activityId, utc);
     final activity = await activities.get(activityId);
-    if (activity == null) return ReminderScheduleStatus.scheduled;
+    if (!utc.isAfter(clock().toUtc())) {
+      await scheduler.cancel(activityId);
+      return ReminderScheduleStatus.expired;
+    }
+    if (activity == null) {
+      await scheduler.cancel(activityId);
+      return ReminderScheduleStatus.unsupported;
+    }
     final conference = await conferences.get(activity.conferenceId);
     if (conference != null &&
         _shouldSchedule(activity, conferenceArchived: conference.isArchived)) {
@@ -108,7 +116,14 @@ class FollowUpReminderCoordinator {
     }
     final conference = await conferences.get(current.conferenceId);
     if (conference != null &&
-        _shouldSchedule(current, conferenceArchived: conference.isArchived)) {
+        !conference.isArchived &&
+        !current.followUpDone &&
+        hasFollowUpAction(current) &&
+        current.followUpReminderUtc != null) {
+      if (!current.followUpReminderUtc!.toUtc().isAfter(clock().toUtc())) {
+        await scheduler.cancel(current.id);
+        return requestPermission ? ReminderScheduleStatus.expired : null;
+      }
       return scheduler.schedule(current, requestPermission: requestPermission);
     }
     await scheduler.cancel(current.id);
@@ -179,8 +194,13 @@ class FollowUpReminderCoordinator {
           )) {
         continue;
       }
-      await scheduler.schedule(current, requestPermission: false);
-      count++;
+      final status = await scheduler.schedule(
+        current,
+        requestPermission: false,
+      );
+      if (status == ReminderScheduleStatus.scheduled) {
+        count++;
+      }
     }
     return count;
   });

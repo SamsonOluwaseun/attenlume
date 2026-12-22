@@ -10,6 +10,10 @@ enum ReminderScheduleStatus {
   /// Scheduled with the OS notification service.
   scheduled,
 
+  /// The reminder time was no longer in the future when scheduling ran, so
+  /// no notification was scheduled.
+  expired,
+
   /// The reminder is saved in the database, but notification permission is off.
   permissionDenied,
 
