@@ -23,13 +23,18 @@ import '../../domain/ai/conference_writing_test.dart' show source, summaryOf;
 import '../../fixtures/fake_text_generation_engine.dart';
 
 class _Model implements SummaryModelAccess {
-  _Model(this.engine);
+  _Model(this.engine, {this.checkFails = false});
 
   final FakeTextGenerationEngine? engine;
+  final bool checkFails;
 
   @override
-  Future<String?> unavailableReason() async =>
-      engine == null ? 'Download the AI model in Settings > Optional AI' : null;
+  Future<String?> unavailableReason() async {
+    if (checkFails) throw const FileSystemException('Model store unreadable');
+    return engine == null
+        ? 'Download the AI model in Settings > Optional AI'
+        : null;
+  }
 
   @override
   Future<TextGenerationEngine> open() async => engine!;
@@ -103,6 +108,7 @@ void main() {
     Future<WritingMaterial?> Function(String)? loadMaterial,
     Future<WritingStore> Function()? openStore,
     bool pushed = false,
+    bool modelCheckFails = false,
   }) async {
     final m = given ?? material();
     await tester.pumpWidget(
@@ -115,7 +121,9 @@ void main() {
           writingStoreProvider.overrideWithValue(
             openStore ?? () async => store,
           ),
-          summaryModelAccessProvider.overrideWithValue(_Model(engine)),
+          summaryModelAccessProvider.overrideWithValue(
+            _Model(engine, checkFails: modelCheckFails),
+          ),
           summaryBlockedByRecordingProvider.overrideWithValue(() => recording),
         ],
         child: MaterialApp(
@@ -601,6 +609,39 @@ void main() {
       'No session in this conference has a summary yet.',
     );
     expect(find.byKey(const Key('writing-create')), findsNothing);
+  });
+
+  testWidgets('P3-03 an answer arriving while the screen closes is not '
+      'saved (Codex review round 9)', (tester) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'New');
+    final gate = Completer<void>();
+    engine.gate = gate;
+    await pump(tester, engine: engine, pushed: true);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('writing-progress')), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump();
+    // The route is still animating out when the model answers.
+    if (!gate.isCompleted) gate.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(ConferenceWritingScreen), findsNothing);
+    expect(store.drafts, isEmpty);
+  });
+
+  testWidgets('P3-03 a failed model check keeps saved drafts open and only '
+      'turns writing off (Codex review round 9)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      modelCheckFails: true,
+    );
+    expect(find.byKey(const Key('writing-load-failed')), findsNothing);
+    expect(find.text('Old'), findsWidgets);
+    expect(find.byKey(const Key('writing-create')), findsNothing);
+    expect(find.textContaining('could not be checked'), findsOneWidget);
   });
 
   testWidgets('P3-03 Stop keeps the old draft and saves nothing', (

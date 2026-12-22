@@ -96,9 +96,17 @@ class _ConferenceWritingScreenState
       material = await ref.read(writingMaterialProvider)(widget.conferenceId);
       // Reading every summary can take a while; the screen may be gone.
       if (!mounted) return;
-      unavailable = await ref
-          .read(summaryModelAccessProvider)
-          .unavailableReason();
+      // A failed model check only stops new writing; saved drafts stay
+      // readable and editable (Codex review round 9).
+      try {
+        unavailable = await ref
+            .read(summaryModelAccessProvider)
+            .unavailableReason();
+      } on Object {
+        unavailable =
+            'The AI model could not be checked, so writing is off for now. '
+            'Saved drafts can still be read, edited and copied.';
+      }
     } on Object {
       if (mounted) {
         setState(() {
@@ -255,6 +263,17 @@ class _ConferenceWritingScreenState
     });
   }
 
+  /// The route stays mounted while its exit animation runs, so leaving
+  /// drops the run at once rather than waiting for dispose: a model answer
+  /// arriving meanwhile is not saved (Codex review round 9). A save already
+  /// under way is left to finish.
+  void _abandonRun() {
+    if (_committing) return;
+    _run++;
+    final writer = _writer;
+    if (writer != null) unawaited(writer.cancel());
+  }
+
   void _fail(String message) {
     if (mounted) setState(() => _error = message);
   }
@@ -381,7 +400,11 @@ class _ConferenceWritingScreenState
     return PopScope(
       canPop: !_hasUnsavedEdits,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) unawaited(_confirmLeave());
+        if (didPop) {
+          _abandonRun();
+        } else {
+          unawaited(_confirmLeave());
+        }
       },
       child: scaffold,
     );
