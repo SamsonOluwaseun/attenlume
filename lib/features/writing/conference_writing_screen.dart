@@ -36,6 +36,10 @@ class _ConferenceWritingScreenState
   bool _loadFailed = false;
   WritingMaterial? _material;
 
+  /// [writingSourcesFingerprint] of [_material], computed once when it
+  /// loads, not on every rebuild while typing (Codex review round 24).
+  String? _materialFingerprint;
+
   /// Unsaved text per kind, kept when switching kinds so edits are not lost.
   final _unsaved = <WritingKind, String>{};
 
@@ -119,6 +123,12 @@ class _ConferenceWritingScreenState
     if (!mounted) return;
     setState(() {
       _material = material;
+      _materialFingerprint = material == null
+          ? null
+          : writingSourcesFingerprint(
+              material.sources,
+              context: material.context,
+            );
       _unavailable = unavailable;
       _loading = false;
       _draftLoading = true;
@@ -599,12 +609,7 @@ class _ConferenceWritingScreenState
   }
 
   List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
-    final stale =
-        d.sourcesFingerprint !=
-        writingSourcesFingerprint(
-          _material!.sources,
-          context: _material!.context,
-        );
+    final stale = d.sourcesFingerprint != _materialFingerprint;
     // Every session this draft used must still exist and not be private;
     // otherwise it stays hidden until written again (P3-03).
     final public = _material!.publicIds;

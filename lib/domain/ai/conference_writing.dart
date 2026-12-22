@@ -520,7 +520,10 @@ final _closings = [
     '$_reviseDraft'
     r'|you want me to '
     '$_reviseDraft'
-    r"|there'?s anything else\b)",
+    // Only the whole offer: "... anything else your team learned" is a
+    // question to readers and stays (Codex review round 24).
+    r"|there'?s anything else( (i can (help with|do)|you('d| would) like "
+    r'(me to change|changed)))?[.!?]*\s*$)',
     caseSensitive: false,
   ),
   RegExp(

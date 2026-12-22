@@ -318,6 +318,9 @@ void main() {
         // Round 19: a real question to readers, naming no draft.
         'Smaller teams win.\n\nShould I change how I measure customer '
             'retention?',
+        // Round 24: a question to readers that starts like the offer.
+        "Smaller teams win.\n\nLet me know if there's anything else your "
+            'team learned at the conference.',
         // Round 20: first-person questions are writing.
         'Smaller teams win.\n\nShould I make this a priority for my team?',
         'Smaller teams win.\n\nShall I change this before next quarter?',
