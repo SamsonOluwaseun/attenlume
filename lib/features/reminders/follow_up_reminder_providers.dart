@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../data/repositories/repository_providers.dart';
@@ -18,13 +17,12 @@ final followUpClockProvider = Provider<DateTime Function()>(
 );
 
 /// Device IANA timezone for local reminder preset calculation and formatting.
-/// Resolves directly without a timeout timer so widget tests do not retain
-/// pending timers after disposal.
+/// Refreshed on app resume so travellers see the current device zone.
 final followUpTimezoneProvider = FutureProvider<String>((ref) async {
   ensureTimeZonesLoaded();
+  final service = ref.watch(deviceTimezoneServiceProvider);
   try {
-    final info = await FlutterTimezone.getLocalTimezone();
-    final detected = info.identifier;
+    final detected = await service.detectTimezone();
     if (tz.timeZoneDatabase.locations.containsKey(detected)) {
       return detected;
     }
@@ -32,6 +30,15 @@ final followUpTimezoneProvider = FutureProvider<String>((ref) async {
     // Platform channel unavailable or unknown timezone; fall back safely.
   }
   return DeviceTimezoneService.defaultFallbackTimezone;
+});
+
+/// Whether follow-up notification permission is currently granted (`true`),
+/// denied (`false`), or not applicable on this platform (`null`).
+///
+/// Checks without prompting the user. Refreshed on app resume so changes
+/// made in system settings are reflected immediately.
+final followUpNotificationPermissionProvider = FutureProvider<bool?>((ref) {
+  return ref.watch(followUpReminderSchedulerProvider).hasPermission();
 });
 
 /// Platform notification scheduler for follow-up reminders (P3-05, FR-ACT-08).

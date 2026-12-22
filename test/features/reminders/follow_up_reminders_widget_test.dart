@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/local_database/database_provider.dart';
+import 'package:attenlume/data/repositories/conference_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/activity.dart';
+import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/capture_settings.dart';
+import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_scheduler.dart';
 import 'package:attenlume/features/activities/activity_editor_screen.dart';
@@ -15,9 +18,12 @@ import 'package:attenlume/features/conferences/conference_home_screen.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_gate.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_picker.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_providers.dart';
+import 'package:attenlume/platform/notifications/local_follow_up_reminder_scheduler.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import '../../fixtures/fixtures.dart';
 
@@ -109,6 +115,76 @@ class _ResumeFakeScheduler implements FollowUpReminderScheduler {
   }
 
   Future<void> dispose() => _taps.close();
+}
+
+class _MutableTimezoneService extends DeviceTimezoneService {
+  _MutableTimezoneService(this.current);
+
+  String current;
+
+  @override
+  Future<String> detectTimezone() async => current;
+}
+
+class _RecordingNotificationsPlugin extends Fake
+    implements FlutterLocalNotificationsPlugin {
+  final scheduledCalls =
+      <
+        ({
+          int id,
+          tz.TZDateTime scheduledDate,
+          AndroidScheduleMode androidScheduleMode,
+        })
+      >[];
+
+  @override
+  Future<bool?> initialize({
+    required InitializationSettings settings,
+    DidReceiveNotificationResponseCallback? onDidReceiveNotificationResponse,
+    DidReceiveBackgroundNotificationResponseCallback?
+    onDidReceiveBackgroundNotificationResponse,
+  }) async => true;
+
+  @override
+  Future<NotificationAppLaunchDetails?>
+  getNotificationAppLaunchDetails() async => null;
+
+  @override
+  Future<void> zonedSchedule({
+    required int id,
+    required tz.TZDateTime scheduledDate,
+    required NotificationDetails notificationDetails,
+    required AndroidScheduleMode androidScheduleMode,
+    String? title,
+    String? body,
+    String? payload,
+    DateTimeComponents? matchDateTimeComponents,
+  }) async {
+    scheduledCalls.add((
+      id: id,
+      scheduledDate: scheduledDate,
+      androidScheduleMode: androidScheduleMode,
+    ));
+  }
+
+  @override
+  Future<void> cancel({required int id, String? tag}) async {}
+}
+
+class _GatedConferenceRepository extends ConferenceRepository {
+  _GatedConferenceRepository(super.db);
+
+  final getStarted = Completer<void>();
+  final releaseGet = Completer<void>();
+
+  @override
+  Future<Conference?> get(String id) async {
+    if (!getStarted.isCompleted) {
+      getStarted.complete();
+    }
+    await releaseGet.future;
+    return super.get(id);
+  }
 }
 
 void main() {
@@ -761,6 +837,274 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(picked, DateTime.utc(2031, 11, 4, 14, 30));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 FollowUpReminderGate refreshes followUpTimezoneProvider and reschedules in new timezone on resume',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+
+      final tzService = _MutableTimezoneService('America/New_York');
+      final plugin = _RecordingNotificationsPlugin();
+      var permitted = true;
+      final realScheduler = LocalFollowUpReminderScheduler(
+        plugin: plugin,
+        timezoneService: tzService,
+        permissionCheck: ({required requestPermission}) async => permitted,
+        clock: () => fixedNow,
+      );
+      addTearDown(realScheduler.dispose);
+
+      final conf = await t.conference();
+      await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Travel chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Send summary',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 14, 0),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            deviceTimezoneServiceProvider.overrideWithValue(tzService),
+            followUpReminderSchedulerProvider.overrideWithValue(realScheduler),
+          ],
+          child: MaterialApp(
+            home: FollowUpReminderGate(
+              child: Consumer(
+                builder: (context, ref, _) => Text(
+                  ref.watch(followUpTimezoneProvider).asData?.value ??
+                      'loading',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(FollowUpReminderGate)),
+      );
+
+      expect(find.text('America/New_York'), findsOneWidget);
+      expect(
+        await container.read(followUpTimezoneProvider.future),
+        'America/New_York',
+      );
+      expect(plugin.scheduledCalls, hasLength(1));
+      expect(
+        plugin.scheduledCalls.single.scheduledDate.location.name,
+        'America/New_York',
+      );
+
+      tzService.current = 'Asia/Tokyo';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Asia/Tokyo'), findsOneWidget);
+      expect(
+        await container.read(followUpTimezoneProvider.future),
+        'Asia/Tokyo',
+      );
+      expect(plugin.scheduledCalls, hasLength(2));
+      expect(
+        plugin.scheduledCalls.last.scheduledDate.location.name,
+        'Asia/Tokyo',
+      );
+      expect(tz.local.name, 'Asia/Tokyo');
+
+      // Timezone still refreshes on resume even when notifications are off.
+      permitted = false;
+      tzService.current = 'Pacific/Auckland';
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pacific/Auckland'), findsOneWidget);
+      expect(
+        await container.read(followUpTimezoneProvider.future),
+        'Pacific/Auckland',
+      );
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ConferenceHomeScreen refreshes notifications-off indicator on resume in both directions without prompting',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final resumeScheduler = _ResumeFakeScheduler()..permission = false;
+      addTearDown(resumeScheduler.dispose);
+
+      final conf = await t.conference();
+      await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Coffee chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Share slides',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(
+              resumeScheduler,
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ConferenceHomeScreen(conferenceId: conf.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('follow-ups-notifications-off-notice')),
+        findsOneWidget,
+      );
+      expect(resumeScheduler.requestPermissionFlags, isEmpty);
+      final initialCalls = resumeScheduler.hasPermissionCalls;
+
+      // Off -> on hides the warning without prompting.
+      resumeScheduler.permission = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('follow-ups-notifications-off-notice')),
+        findsNothing,
+      );
+      expect(resumeScheduler.requestPermissionFlags, isEmpty);
+      expect(resumeScheduler.hasPermissionCalls, greaterThan(initialCalls));
+      final afterEnableCalls = resumeScheduler.hasPermissionCalls;
+
+      // On -> off shows the warning again without prompting.
+      resumeScheduler.permission = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('follow-ups-notifications-off-notice')),
+        findsOneWidget,
+      );
+      expect(resumeScheduler.requestPermissionFlags, isEmpty);
+      expect(resumeScheduler.hasPermissionCalls, greaterThan(afterEnableCalls));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen does not throw when disposed while conference get is pending',
+    (tester) async {
+      final gatedConfRepo = _GatedConferenceRepository(t.db);
+      final conf = await t.conference();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(gatedConfRepo),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-gated-editor'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ActivityEditorScreen(conferenceId: conf.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-gated-editor')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await gatedConfRepo.getStarted.future;
+
+      // Pop and dispose ActivityEditorScreen while confRepo.get is still pending.
+      Navigator.of(tester.element(find.byType(ActivityEditorScreen))).pop();
+      await tester.pumpAndSettle();
+
+      gatedConfRepo.releaseGet.complete();
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(ActivityEditorScreen), findsNothing);
     },
   );
 }

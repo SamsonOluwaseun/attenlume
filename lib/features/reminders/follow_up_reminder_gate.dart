@@ -43,6 +43,7 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      ref.invalidate(followUpTimezoneProvider);
       unawaited(_onResumed());
     }
   }
@@ -50,9 +51,9 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
   Future<void> _onResumed() async {
     if (!mounted) return;
     try {
-      final permitted = await ref
-          .read(followUpReminderSchedulerProvider)
-          .hasPermission();
+      final permitted = await ref.refresh(
+        followUpNotificationPermissionProvider.future,
+      );
       if (permitted != true || !mounted) return;
       await ref
           .read(followUpReminderCoordinatorProvider)

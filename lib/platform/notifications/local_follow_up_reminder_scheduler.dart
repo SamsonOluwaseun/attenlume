@@ -49,14 +49,22 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   @override
   Stream<FollowUpNotificationTap> get taps => _taps.stream;
 
-  Future<void> _configureLocalTimezone() async {
+  Future<tz.Location> _configureLocalTimezone() async {
     ensureTimeZonesLoaded();
-    final tzName = await timezoneService.detectTimezone();
+    String tzName;
     try {
-      tz.setLocalLocation(tz.getLocation(tzName));
-    } on tz.LocationNotFoundException {
-      tz.setLocalLocation(tz.UTC);
+      tzName = await timezoneService.detectTimezone();
+    } on Object {
+      tzName = DeviceTimezoneService.defaultFallbackTimezone;
     }
+    tz.Location location;
+    try {
+      location = tz.getLocation(tzName);
+    } on tz.LocationNotFoundException {
+      location = tz.UTC;
+    }
+    tz.setLocalLocation(location);
+    return location;
   }
 
   @override
@@ -212,11 +220,11 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     if (!_initialized) return ReminderScheduleStatus.unsupported;
 
     try {
-      await _configureLocalTimezone();
-      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.local);
+      final location = await _configureLocalTimezone();
+      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), location);
       tz.TZDateTime nowInLocal() => _clock != null
-          ? tz.TZDateTime.from(_clock().toUtc(), tz.local)
-          : tz.TZDateTime.now(tz.local);
+          ? tz.TZDateTime.from(_clock().toUtc(), location)
+          : tz.TZDateTime.now(location);
 
       if (!scheduledDate.isAfter(nowInLocal())) {
         await cancel(activity.id);

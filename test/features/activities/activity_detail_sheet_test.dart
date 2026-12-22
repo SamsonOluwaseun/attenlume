@@ -4,6 +4,7 @@ import 'package:attenlume/data/local_database/database_provider.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/capture_settings.dart';
+import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/domain/services/recording_state.dart';
 import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/conferences/activity_detail_sheet.dart';
@@ -13,6 +14,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../fixtures/fixtures.dart';
+
+class _FakeDeviceTimezoneService extends DeviceTimezoneService {
+  const _FakeDeviceTimezoneService();
+
+  @override
+  Future<String> detectTimezone() async => 'Europe/London';
+}
 
 void main() {
   late TestData t;
@@ -44,6 +52,9 @@ void main() {
         activityRepositoryProvider.overrideWithValue(t.activities),
         mediaAssetRepositoryProvider.overrideWithValue(t.media),
         capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+        deviceTimezoneServiceProvider.overrideWithValue(
+          const _FakeDeviceTimezoneService(),
+        ),
         mediaFreeBytesProvider.overrideWith((ref) async => null),
         if (status != null)
           recordingStatusProvider.overrideWith((ref) => Stream.value(status)),

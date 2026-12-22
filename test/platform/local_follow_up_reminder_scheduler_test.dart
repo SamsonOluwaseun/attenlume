@@ -75,6 +75,15 @@ class _FixedTimezoneService extends DeviceTimezoneService {
   Future<String> detectTimezone() async => 'Europe/London';
 }
 
+class _MutableTimezoneService extends DeviceTimezoneService {
+  _MutableTimezoneService(this.current);
+
+  String current;
+
+  @override
+  Future<String> detectTimezone() async => current;
+}
+
 Activity _activity(String id, {required DateTime reminderUtc}) {
   final at = DateTime.utc(2026, 11, 4, 10, 0);
   final typeDef = builtinActivityTypes.firstWhere(
@@ -239,4 +248,38 @@ void main() {
       expect(requestFlags, [false, false]);
     },
   );
+
+  test('P3-05 FR-ACT-08 schedule picks up changed device timezone on subsequent reschedule', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final tzService = _MutableTimezoneService('America/New_York');
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: tzService,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    final act = _activity(
+      'act-tz',
+      reminderUtc: DateTime.utc(2026, 11, 5, 14, 0),
+    );
+
+    final firstStatus = await scheduler.schedule(act);
+    expect(firstStatus, ReminderScheduleStatus.scheduled);
+    expect(
+      plugin.scheduledCalls.last.scheduledDate.location.name,
+      'America/New_York',
+    );
+    expect(tz.local.name, 'America/New_York');
+
+    tzService.current = 'Asia/Tokyo';
+    final secondStatus = await scheduler.schedule(act);
+    expect(secondStatus, ReminderScheduleStatus.scheduled);
+    expect(
+      plugin.scheduledCalls.last.scheduledDate.location.name,
+      'Asia/Tokyo',
+    );
+    expect(tz.local.name, 'Asia/Tokyo');
+  });
 }

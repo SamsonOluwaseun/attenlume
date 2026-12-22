@@ -71,23 +71,12 @@ class ActivityDetailSheet extends ConsumerStatefulWidget {
 class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
   late ActivitySummary _summary;
   bool _isImported = false;
-  bool _notificationsOff = false;
 
   @override
   void initState() {
     super.initState();
     _summary = widget.summary;
     _checkImported();
-    _checkNotificationPermission();
-  }
-
-  Future<void> _checkNotificationPermission() async {
-    final permitted = await ref
-        .read(followUpReminderSchedulerProvider)
-        .hasPermission();
-    if (mounted) {
-      setState(() => _notificationsOff = permitted == false);
-    }
   }
 
   String get _reminderTimezone =>
@@ -108,7 +97,7 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
     if (!mounted) return;
     switch (status) {
       case ReminderScheduleStatus.permissionDenied:
-        setState(() => _notificationsOff = true);
+        ref.invalidate(followUpNotificationPermissionProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
@@ -136,7 +125,7 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
           ),
         );
       case ReminderScheduleStatus.scheduled:
-        setState(() => _notificationsOff = false);
+        ref.invalidate(followUpNotificationPermissionProvider);
     }
     await _refreshSummary();
   }
@@ -221,11 +210,10 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
     if (confirmed != true) return;
 
     final actRepo = ref.read(activityRepositoryProvider);
+    final coordinator = ref.read(followUpReminderCoordinatorProvider);
     await actRepo.delete(act.id);
     try {
-      await ref
-          .read(followUpReminderCoordinatorProvider)
-          .onActivityDeleted(act.id);
+      await coordinator.onActivityDeleted(act.id);
     } on Object {
       // Never block deletion on notification cancellation.
     }
@@ -599,7 +587,14 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
                                     .asData
                                     ?.value ??
                                 widget.timezone,
-                            notificationsOff: _notificationsOff,
+                            notificationsOff:
+                                ref
+                                    .watch(
+                                      followUpNotificationPermissionProvider,
+                                    )
+                                    .asData
+                                    ?.value ==
+                                false,
                             onPickReminder: _pickFollowUpReminder,
                             onRemoveReminder: _removeFollowUpReminder,
                             onMarkDone: () => _setFollowUpDone(true),

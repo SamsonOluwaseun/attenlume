@@ -70,7 +70,6 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
   List<ActivitySummary> _activities = [];
   List<PlannedSession> _planned = [];
   bool _isLoading = true;
-  bool _notificationsOff = false;
   bool _openedInitialActivity = false;
   Timer? _agendaTimer;
 
@@ -93,7 +92,11 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshAgendaClock();
+    if (state == AppLifecycleState.resumed) {
+      _refreshAgendaClock();
+      ref.invalidate(followUpTimezoneProvider);
+      ref.invalidate(followUpNotificationPermissionProvider);
+    }
   }
 
   @override
@@ -106,10 +109,12 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
   Future<void> _loadConference() async {
     final confRepo = ref.read(conferenceRepositoryProvider);
     final actRepo = ref.read(activityRepositoryProvider);
+    final plannedRepo = ref.read(plannedSessionRepositoryProvider);
 
     final conf = await confRepo.get(widget.conferenceId);
+    if (!mounted) return;
     if (conf == null) {
-      if (mounted) leaveDeletedConference(context);
+      leaveDeletedConference(context);
       return;
     }
 
@@ -118,35 +123,28 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
     final activities = await actRepo.listSummariesForConference(
       widget.conferenceId,
     );
-    final planned = await ref
-        .read(plannedSessionRepositoryProvider)
-        .listFor(widget.conferenceId);
-    final permitted = await ref
-        .read(followUpReminderSchedulerProvider)
-        .hasPermission();
+    final planned = await plannedRepo.listFor(widget.conferenceId);
+    if (!mounted) return;
 
-    if (mounted) {
-      setState(() {
-        _conference = conf;
-        _goals = goals;
-        _stats = stats;
-        _activities = activities;
-        _planned = planned;
-        _notificationsOff = permitted == false;
-        _isLoading = false;
-      });
-      final initialId = widget.initialActivityId;
-      if (initialId != null && !_openedInitialActivity) {
-        _openedInitialActivity = true;
-        final match = activities.cast<ActivitySummary?>().firstWhere(
-          (s) => s?.activity.id == initialId,
-          orElse: () => null,
-        );
-        if (match != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _openActivityDetails(match);
-          });
-        }
+    setState(() {
+      _conference = conf;
+      _goals = goals;
+      _stats = stats;
+      _activities = activities;
+      _planned = planned;
+      _isLoading = false;
+    });
+    final initialId = widget.initialActivityId;
+    if (initialId != null && !_openedInitialActivity) {
+      _openedInitialActivity = true;
+      final match = activities.cast<ActivitySummary?>().firstWhere(
+        (s) => s?.activity.id == initialId,
+        orElse: () => null,
+      );
+      if (match != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openActivityDetails(match);
+        });
       }
     }
   }
@@ -789,6 +787,12 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                         final reminderTz =
                             ref.watch(followUpTimezoneProvider).asData?.value ??
                             conf.timezone;
+                        final notificationsOff =
+                            ref
+                                .watch(followUpNotificationPermissionProvider)
+                                .asData
+                                ?.value ==
+                            false;
                         return Padding(
                           padding: const EdgeInsets.only(
                             top: TokenSpace.space4,
@@ -797,7 +801,7 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                             items: pending,
                             nowUtc: nowUtc,
                             timezone: reminderTz,
-                            notificationsOff: _notificationsOff,
+                            notificationsOff: notificationsOff,
                             onOpen: _openActivityDetails,
                             onMarkDone: _markFollowUpDone,
                           ),

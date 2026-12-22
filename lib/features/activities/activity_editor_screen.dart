@@ -75,7 +75,6 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
   DateTime? _followUpReminderUtc;
   bool _followUpDone = false;
   bool _reminderEdited = false;
-  bool _notificationsOff = false;
 
   bool get _isEditing => widget.activityId != null;
 
@@ -104,12 +103,14 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
     final confRepo = ref.read(conferenceRepositoryProvider);
 
     final types = await actRepo.types();
+    if (!mounted) return;
 
     Activity? existing;
     String resolvedConferenceId = widget.conferenceId ?? '';
 
     if (_isEditing) {
       existing = await actRepo.get(widget.activityId!);
+      if (!mounted) return;
       if (existing != null) {
         resolvedConferenceId = existing.conferenceId;
         _existingActivity = existing;
@@ -145,18 +146,13 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
     }
 
     final conf = await confRepo.get(resolvedConferenceId);
-    final permitted = await ref
-        .read(followUpReminderSchedulerProvider)
-        .hasPermission();
+    if (!mounted) return;
 
-    if (mounted) {
-      setState(() {
-        _types = types;
-        _conference = conf;
-        _notificationsOff = permitted == false;
-        _isLoading = false;
-      });
-    }
+    setState(() {
+      _types = types;
+      _conference = conf;
+      _isLoading = false;
+    });
   }
 
   ActivityType? get _currentType {
@@ -269,6 +265,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
 
     try {
       final actRepo = ref.read(activityRepositoryProvider);
+      final coordinator = ref.read(followUpReminderCoordinatorProvider);
       final confId = _conference?.id ?? widget.conferenceId!;
       final typeId = _selectedTypeId!;
 
@@ -348,14 +345,19 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
 
       ReminderScheduleStatus? scheduleStatus;
       try {
-        scheduleStatus = await ref
-            .read(followUpReminderCoordinatorProvider)
-            .syncActivityAfterEdit(saved, requestPermission: _reminderEdited);
+        scheduleStatus = await coordinator.syncActivityAfterEdit(
+          saved,
+          requestPermission: _reminderEdited,
+        );
       } on Object {
         // Never fail saving the activity if notification scheduling fails.
       }
 
       if (mounted) {
+        if (scheduleStatus == ReminderScheduleStatus.permissionDenied ||
+            scheduleStatus == ReminderScheduleStatus.scheduled) {
+          ref.invalidate(followUpNotificationPermissionProvider);
+        }
         switch (scheduleStatus) {
           case ReminderScheduleStatus.permissionDenied:
             ScaffoldMessenger.of(context).showSnackBar(
@@ -432,11 +434,10 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
     if (confirmed != true) return;
 
     final actRepo = ref.read(activityRepositoryProvider);
+    final coordinator = ref.read(followUpReminderCoordinatorProvider);
     await actRepo.delete(existing.id);
     try {
-      await ref
-          .read(followUpReminderCoordinatorProvider)
-          .onActivityDeleted(existing.id);
+      await coordinator.onActivityDeleted(existing.id);
     } on Object {
       // Never block deletion on notification cancellation.
     }
@@ -750,7 +751,14 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
                                         ?.value ??
                                     _conference?.timezone ??
                                     'Europe/London',
-                                notificationsOff: _notificationsOff,
+                                notificationsOff:
+                                    ref
+                                        .watch(
+                                          followUpNotificationPermissionProvider,
+                                        )
+                                        .asData
+                                        ?.value ==
+                                    false,
                                 onPickReminder: () async {
                                   final tz =
                                       ref
