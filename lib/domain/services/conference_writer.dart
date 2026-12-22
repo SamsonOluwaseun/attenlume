@@ -65,6 +65,10 @@ class ConferenceWriter {
       throw StateError('The model context is too small for writing');
     }
     final fitted = fitWritingSources(sources, budget);
+    // Never send a request that cannot fit the model.
+    if (fitted.lines.fold(0, (n, l) => n + estimateTokens(l) + 1) > budget) {
+      throw StateError('The model context is too small for writing');
+    }
     _checkCancelled();
     final text = await engine.generate(
       TextGenerationRequest(

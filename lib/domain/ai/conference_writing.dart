@@ -311,6 +311,18 @@ String writingPrompt(WritingContext context, List<String> lines) {
     blocks.removeAt(blocks.length ~/ 2);
     leftOut++;
   }
+  // One session still too big (a very long title, or a tiny context): cut
+  // its summary, then its title, until it fits or nothing more can go.
+  if (blocks.length == 1) {
+    final b = blocks.single;
+    while (total() > budget && b.summary.isNotEmpty) {
+      final keep = b.summary.length - (total() - budget) * 4 - 4;
+      b.summary = keep > 20 ? '${b.summary.substring(0, keep)}…' : '';
+    }
+    while (total() > budget && b.header.length > 24) {
+      b.header = '${b.header.substring(0, b.header.length * 2 ~/ 3)}…';
+    }
+  }
   return (
     lines: [for (final b in blocks) ...b.lines],
     sessionIds: [for (final b in blocks) b.activityId],
@@ -327,7 +339,7 @@ class _Block {
 
   /// `[S1]` for the first session given, so every note names its session.
   final String code;
-  final String header;
+  String header;
   String summary;
   final List<String> items;
 

@@ -41,12 +41,18 @@ class _MemoryStore extends WritingStore {
 
   final drafts = <WritingKind, WritingDraft>{};
 
+  /// When set, [save] waits for it.
+  Completer<void>? saveGate;
+
   @override
   Future<WritingDraft?> load(String conferenceId, WritingKind kind) async =>
       drafts[kind];
 
   @override
-  Future<void> save(WritingDraft draft) async => drafts[draft.kind] = draft;
+  Future<void> save(WritingDraft draft) async {
+    await saveGate?.future;
+    drafts[draft.kind] = draft;
+  }
 }
 
 void main() {
@@ -83,14 +89,20 @@ void main() {
     FakeTextGenerationEngine? engine,
     WritingMaterial? given,
     bool recording = false,
+    Future<WritingMaterial?> Function(String)? loadMaterial,
+    Future<WritingStore> Function()? openStore,
   }) async {
     final m = given ?? material();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           conferenceRepositoryProvider.overrideWithValue(conferences),
-          writingMaterialProvider.overrideWithValue((_) async => m),
-          writingStoreProvider.overrideWithValue(() async => store),
+          writingMaterialProvider.overrideWithValue(
+            loadMaterial ?? (_) async => m,
+          ),
+          writingStoreProvider.overrideWithValue(
+            openStore ?? () async => store,
+          ),
           summaryModelAccessProvider.overrideWithValue(_Model(engine)),
           summaryBlockedByRecordingProvider.overrideWithValue(() => recording),
         ],
@@ -100,8 +112,21 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    if (loadMaterial == null) await tester.pumpAndSettle();
   }
+
+  WritingDraft saved(WritingKind kind, String text) => WritingDraft(
+    conferenceId: conferenceId,
+    kind: kind,
+    modelId: 'gemma',
+    createdAt: DateTime.utc(2026, 12, 22),
+    text: text,
+    sourcesFingerprint: writingSourcesFingerprint(material().sources),
+    sessionIds: const ['s0', 's1'],
+  );
+
+  bool enabled(WidgetTester tester, String key) =>
+      tester.widget<ButtonStyleButton>(find.byKey(Key(key))).onPressed != null;
 
   String text(WidgetTester tester, String key) =>
       tester.widget<Text>(find.byKey(Key(key))).data!;
@@ -207,6 +232,94 @@ void main() {
     expect(find.byKey(const Key('writing-small-model')), findsOneWidget);
     expect(isSmallWritingModel('gemma-4-e2b-q4'), isFalse);
     expect(isSmallWritingModel('gemma-3-1b-it-q4'), isTrue);
+  });
+
+  testWidgets('P3-03 a save in progress cannot be overtaken by switching '
+      'kind, and text typed meanwhile stays unsaved (Codex review)', (
+    tester,
+  ) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Edited');
+    await tester.pump();
+    store.saveGate = Completer<void>();
+    await tester.ensureVisible(find.byKey(const Key('writing-save')));
+    await tester.tap(find.byKey(const Key('writing-save')));
+    await tester.pump();
+
+    final outline = tester.widget<ChoiceChip>(
+      find.byKey(const Key('writing-kind-outline')),
+    );
+    expect(outline.onSelected, isNull);
+    await tester.enterText(
+      find.byKey(const Key('writing-text')),
+      'Edited more',
+    );
+    await tester.pump();
+
+    store.saveGate!.complete();
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'Edited');
+    expect(store.drafts[WritingKind.outline]!.text, 'Outline');
+    expect(find.text('Edited more'), findsOneWidget);
+    expect(enabled(tester, 'writing-save'), isTrue);
+  });
+
+  testWidgets('P3-03 Save and Copy come back when cleared text is typed '
+      'again (Codex review)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    await tester.enterText(find.byKey(const Key('writing-text')), '');
+    await tester.pump();
+    expect(enabled(tester, 'writing-save'), isFalse);
+    expect(enabled(tester, 'writing-copy'), isFalse);
+    await tester.enterText(find.byKey(const Key('writing-text')), 'New');
+    await tester.pump();
+    expect(enabled(tester, 'writing-save'), isTrue);
+    expect(enabled(tester, 'writing-copy'), isTrue);
+  });
+
+  testWidgets('P3-03 Stop after the model answered still saves nothing '
+      '(Codex review)', (tester) async {
+    final opening = Completer<void>();
+    var opens = 0;
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'New draft'),
+      openStore: () async {
+        // The first open loads the draft; the next is the save.
+        if (opens++ > 0) await opening.future;
+        return store;
+      },
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-create')));
+    for (var i = 0; i < 10 && opens < 2; i++) {
+      await tester.pump();
+    }
+    expect(opens, 2);
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-stop')));
+    await tester.pump();
+    opening.complete();
+    await tester.pumpAndSettle();
+    expect(store.drafts, isEmpty);
+    expect(find.byKey(const Key('writing-progress')), findsNothing);
+  });
+
+  testWidgets('P3-03 leaving while the summaries load causes no error '
+      '(Codex review)', (tester) async {
+    final loading = Completer<WritingMaterial?>();
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      loadMaterial: (_) => loading.future,
+    );
+    await tester.pumpWidget(const SizedBox());
+    loading.complete(material());
+    await tester.pump();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('P3-03 FR-TRN-03 no writing while a recording runs', (

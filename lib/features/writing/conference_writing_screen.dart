@@ -43,6 +43,9 @@ class _ConferenceWritingScreenState
 
   ConferenceWriter? _writer;
   bool _running = false;
+
+  /// True while edits are being saved; switching kind waits for it.
+  bool _saving = false;
   int _run = 0;
   double? _progress;
   String? _error;
@@ -50,9 +53,11 @@ class _ConferenceWritingScreenState
   @override
   void initState() {
     super.initState();
+    // Every change rebuilds: Save and Copy depend on the text itself, not
+    // only on whether it differs from the draft.
     _text.addListener(() {
-      final dirty = _draft != null && _text.text != _draft!.text;
-      if (dirty != _dirty) setState(() => _dirty = dirty);
+      if (!mounted) return;
+      setState(() => _dirty = _draft != null && _text.text != _draft!.text);
     });
     unawaited(_load());
   }
@@ -69,6 +74,8 @@ class _ConferenceWritingScreenState
     final material = await ref.read(writingMaterialProvider)(
       widget.conferenceId,
     );
+    // Reading every summary can take a while; the screen may be gone.
+    if (!mounted) return;
     final unavailable = await ref
         .read(summaryModelAccessProvider)
         .unavailableReason();
@@ -102,7 +109,7 @@ class _ConferenceWritingScreenState
   }
 
   void _choose(WritingKind kind) {
-    if (_running || kind == _kind) return;
+    if (_running || _saving || kind == _kind) return;
     setState(() {
       _kind = kind;
       _draft = null;
@@ -157,7 +164,10 @@ class _ConferenceWritingScreenState
           null) {
         return;
       }
-      await (await ref.read(writingStoreProvider)()).save(draft);
+      final store = await ref.read(writingStoreProvider)();
+      // Stop pressed after the model answered still means nothing is saved.
+      if (!current()) return;
+      await store.save(draft);
       if (!current() || kind != _kind) return;
       setState(() {
         _draft = draft;
@@ -185,15 +195,15 @@ class _ConferenceWritingScreenState
     }
   }
 
+  /// Drops the run at once, whatever stage it is in: loading the model,
+  /// writing, or about to save. Its result is discarded and the old draft
+  /// stays.
   void _stop() {
     final writer = _writer;
-    if (writer != null) {
-      unawaited(writer.cancel());
-      return;
-    }
-    // Still loading the model: drop the run; its result is discarded.
+    if (writer != null) unawaited(writer.cancel());
     setState(() {
       _run++;
+      _writer = null;
       _running = false;
       _progress = null;
     });
@@ -205,18 +215,27 @@ class _ConferenceWritingScreenState
 
   Future<void> _saveEdits() async {
     final draft = _draft;
-    if (draft == null || _text.text.trim().isEmpty) return;
+    if (draft == null || _saving || _text.text.trim().isEmpty) return;
     final edited = draft.withText(_text.text);
+    setState(() => _saving = true);
     try {
       await (await ref.read(writingStoreProvider)()).save(edited);
     } on Object {
+      if (mounted) setState(() => _saving = false);
       _fail('Your changes could not be saved. Copy them before leaving.');
       return;
     }
     if (!mounted) return;
+    // Only this draft's state changes; text typed during the save stays
+    // marked as unsaved.
+    if (!identical(_draft, draft)) {
+      setState(() => _saving = false);
+      return;
+    }
     setState(() {
+      _saving = false;
       _draft = edited;
-      _dirty = false;
+      _dirty = _text.text != edited.text;
       _error = null;
     });
     ScaffoldMessenger.maybeOf(context)
@@ -264,7 +283,9 @@ class _ConferenceWritingScreenState
                           key: Key('writing-kind-${kind.key}'),
                           label: Text(kind.label),
                           selected: kind == _kind,
-                          onSelected: _running ? null : (_) => _choose(kind),
+                          onSelected: _running || _saving
+                              ? null
+                              : (_) => _choose(kind),
                         ),
                     ],
                   ),
@@ -369,7 +390,7 @@ class _ConferenceWritingScreenState
         alignment: AlignmentDirectional.centerStart,
         child: FilledButton.icon(
           key: const Key('writing-create'),
-          onPressed: _write,
+          onPressed: _saving ? null : _write,
           icon: const Icon(Icons.auto_awesome_outlined),
           label: Text(
             _draft == null
@@ -448,7 +469,7 @@ class _ConferenceWritingScreenState
           ),
           OutlinedButton.icon(
             key: const Key('writing-save'),
-            onPressed: _dirty && _text.text.trim().isNotEmpty
+            onPressed: _dirty && !_saving && _text.text.trim().isNotEmpty
                 ? _saveEdits
                 : null,
             icon: const Icon(Icons.save_outlined),

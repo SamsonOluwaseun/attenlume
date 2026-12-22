@@ -96,6 +96,22 @@ void main() {
       expect(fitted.sessionIds.length + fitted.leftOut, 5);
     });
 
+    test('P3-03 one oversized session is cut to fit, title included '
+        '(Codex review)', () {
+      int tokens(List<String> lines) =>
+          lines.fold(0, (n, l) => n + (l.length / 4).ceil() + 1);
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          title: 'A very long session title ' * 40,
+          summary: summaryOf('a', text: 'z' * 3000),
+        ),
+      ], 60);
+      expect(fitted.sessionIds, ['a']);
+      expect(tokens(fitted.lines), lessThanOrEqualTo(60));
+      expect(fitted.lines.first, startsWith('[S1] SESSION: A very long'));
+    });
+
     test('P3-03 one session is always kept', () {
       final fitted = fitWritingSources([
         source('a', summary: summaryOf('a', text: 'y' * 2000)),
