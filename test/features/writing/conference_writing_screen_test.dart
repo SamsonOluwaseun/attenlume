@@ -44,9 +44,14 @@ class _MemoryStore extends WritingStore {
   /// When set, [save] waits for it.
   Completer<void>? saveGate;
 
+  /// When set, [load] waits for it.
+  Completer<void>? loadGate;
+
   @override
-  Future<WritingDraft?> load(String conferenceId, WritingKind kind) async =>
-      drafts[kind];
+  Future<WritingDraft?> load(String conferenceId, WritingKind kind) async {
+    await loadGate?.future;
+    return drafts[kind];
+  }
 
   @override
   Future<void> save(WritingDraft draft) async {
@@ -340,7 +345,10 @@ void main() {
     await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('writing-private')), findsOneWidget);
-    expect(enabled(tester, 'writing-copy'), isFalse);
+    // Withheld entirely: no editor to select from, no Copy (round 3).
+    expect(find.byKey(const Key('writing-text')), findsNothing);
+    expect(find.byKey(const Key('writing-copy')), findsNothing);
+    expect(find.text('Post'), findsNothing);
   });
 
   testWidgets('P3-03 unsaved edits survive switching kind and back (Codex '
@@ -358,6 +366,45 @@ void main() {
     expect(find.text('Mine'), findsOneWidget);
     expect(enabled(tester, 'writing-save'), isTrue);
     expect(store.drafts[WritingKind.briefing]!.text, 'Old');
+  });
+
+  testWidgets('P3-03 quick switching keeps unsaved edits: only the newest '
+      'draft lookup fills the editor (Codex review round 3)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    store.loadGate = Completer<void>();
+    for (final key in ['outline', 'briefing', 'outline', 'briefing']) {
+      await tester.tap(find.byKey(Key('writing-kind-$key')));
+      await tester.pump();
+    }
+    store.loadGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Mine'), findsOneWidget);
+  });
+
+  testWidgets('P3-03 Write waits until the saved draft has been looked up '
+      '(Codex review round 3)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.loadGate = Completer<void>();
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(
+      tester
+          .widget<ButtonStyleButton>(find.byKey(const Key('writing-create')))
+          .onPressed,
+      isNull,
+    );
+    store.loadGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Write again'), findsOneWidget);
+    expect(
+      tester
+          .widget<ButtonStyleButton>(find.byKey(const Key('writing-create')))
+          .onPressed,
+      isNotNull,
+    );
   });
 
   testWidgets('P3-03 the old draft cannot be edited or saved while a new '
