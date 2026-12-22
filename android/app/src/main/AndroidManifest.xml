@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Reschedule follow-up reminders after reboot or app update [P3-05, FR-ACT-08]. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Gallery import by photo picker (FR-PHO-05, ADR-074, P1-58).
          System photo picker needs no permissions. Plugins (e.g. photo_manager)
          merge legacy storage/media permissions; remove them explicitly so the
@@ -82,6 +84,20 @@
             android:name=".RecordingForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Follow-up reminders survive reboots and app updates [P3-05, FR-ACT-08]. -->
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver
+            android:exported="false"
+            android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
         <!-- Deep links go to ShortcutChannel, not to Flutter's router. -->
         <meta-data
             android:name="flutter_deeplinking_enabled"

@@ -10,6 +10,7 @@ import '../capture/recording_providers.dart';
 import '../export/export_providers.dart';
 import '../playback_review/review_screen.dart'
     show permanentTrimServiceProvider;
+import '../reminders/follow_up_reminder_providers.dart';
 
 /// The app cache folder, where exports stage (ADR-040). Tests override it.
 final storageTempRootProvider = Provider<Future<Directory> Function()>(
@@ -33,6 +34,8 @@ final storageManagerServiceProvider = Provider<StorageManagerService>((ref) {
       final status = ref.read(recordingServiceProvider).status;
       return status.state.holdsActivity ? status.activityId : null;
     },
+    onActivitiesDeleted: (ids) =>
+        ref.read(followUpReminderCoordinatorProvider).onConferenceDeleted(ids),
   );
 });
 

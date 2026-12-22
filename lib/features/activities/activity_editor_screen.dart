@@ -10,9 +10,13 @@ import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/activity.dart';
 import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
+import '../../domain/services/follow_up_reminder_scheduler.dart';
 import '../../presentation/components/activity_card.dart';
 import '../../presentation/components/attenlume_button.dart';
 import '../../shared/utilities/date_formatters.dart';
+import '../reminders/follow_up_reminder_control.dart';
+import '../reminders/follow_up_reminder_picker.dart';
+import '../reminders/follow_up_reminder_providers.dart';
 import 'custom_type_dialog.dart';
 
 /// Full Activity CRUD editor screen (FR-ACT-04, FR-ACT-05, FR-ACT-06, FR-ACT-07, FR-ACT-08).
@@ -68,6 +72,10 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
       RecordingPermissionStatus.unknown;
   RecordingProfile? _profileOverride;
   bool _isPrivate = false;
+  DateTime? _followUpReminderUtc;
+  bool _followUpDone = false;
+  bool _reminderEdited = false;
+  bool _notificationsOff = false;
 
   bool get _isEditing => widget.activityId != null;
 
@@ -119,6 +127,8 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
         _contactNameController.text = existing.contactName ?? '';
         _contactDetailsController.text = existing.contactDetails ?? '';
         _followUpController.text = existing.followUpText ?? '';
+        _followUpReminderUtc = existing.followUpReminderUtc;
+        _followUpDone = existing.followUpDone;
       }
     } else {
       _selectedTypeId =
@@ -135,11 +145,15 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
     }
 
     final conf = await confRepo.get(resolvedConferenceId);
+    final permitted = await ref
+        .read(followUpReminderSchedulerProvider)
+        .hasPermission();
 
     if (mounted) {
       setState(() {
         _types = types;
         _conference = conf;
+        _notificationsOff = permitted == false;
         _isLoading = false;
       });
     }
@@ -275,6 +289,8 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
       final contactName = _contactNameController.text.trim();
       final contactDetails = _contactDetailsController.text.trim();
       final followUp = _followUpController.text.trim();
+      final reminderUtc = followUp.isEmpty ? null : _followUpReminderUtc;
+      final followUpDone = followUp.isEmpty ? false : _followUpDone;
 
       Activity saved;
       if (_isEditing) {
@@ -303,6 +319,8 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
               contactDetails.isEmpty ? null : contactDetails,
             ),
             followUpText: Value(followUp.isEmpty ? null : followUp),
+            followUpReminderUtc: Value(reminderUtc?.toUtc()),
+            followUpDone: Value(followUpDone),
           ),
         );
         saved = (await actRepo.get(existing.id))!;
@@ -323,10 +341,40 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
           contactName: contactName.isEmpty ? null : contactName,
           contactDetails: contactDetails.isEmpty ? null : contactDetails,
           followUpText: followUp.isEmpty ? null : followUp,
+          followUpReminderUtc: reminderUtc,
+          followUpDone: followUpDone,
         );
       }
 
+      ReminderScheduleStatus? scheduleStatus;
+      try {
+        scheduleStatus = await ref
+            .read(followUpReminderCoordinatorProvider)
+            .syncActivityAfterEdit(saved, requestPermission: _reminderEdited);
+      } on Object {
+        // Never fail saving the activity if notification scheduling fails.
+      }
+
       if (mounted) {
+        if (scheduleStatus == ReminderScheduleStatus.permissionDenied) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Notifications are off, so it will show in '
+                'your Follow-ups list without an alert.',
+              ),
+            ),
+          );
+        } else if (scheduleStatus == ReminderScheduleStatus.unsupported) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Alerts are not available on this platform, so '
+                'it will show in your Follow-ups list.',
+              ),
+            ),
+          );
+        }
         Navigator.of(context).pop(saved);
       }
     } catch (e) {
@@ -372,6 +420,13 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
 
     final actRepo = ref.read(activityRepositoryProvider);
     await actRepo.delete(existing.id);
+    try {
+      await ref
+          .read(followUpReminderCoordinatorProvider)
+          .onActivityDeleted(existing.id);
+    } on Object {
+      // Never block deletion on notification cancellation.
+    }
 
     if (mounted) {
       Navigator.of(context).pop({'deleted': true});
@@ -667,7 +722,62 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
                                 prefixIcon: Icon(Icons.task_alt_rounded),
                               ),
                               textCapitalization: TextCapitalization.sentences,
+                              onChanged: (_) => setState(() {}),
                             ),
+                            if (_followUpController.text.trim().isNotEmpty) ...[
+                              const SizedBox(height: TokenSpace.space3),
+                              FollowUpReminderControl(
+                                reminderUtc: _followUpReminderUtc,
+                                isDone: _followUpDone,
+                                nowUtc: ref.read(followUpClockProvider)(),
+                                timezone:
+                                    ref
+                                        .watch(followUpTimezoneProvider)
+                                        .asData
+                                        ?.value ??
+                                    _conference?.timezone ??
+                                    'Europe/London',
+                                notificationsOff: _notificationsOff,
+                                onPickReminder: () async {
+                                  final tz =
+                                      ref
+                                          .read(followUpTimezoneProvider)
+                                          .asData
+                                          ?.value ??
+                                      _conference?.timezone ??
+                                      'Europe/London';
+                                  final picked =
+                                      await showFollowUpReminderPicker(
+                                        context,
+                                        nowUtc: ref.read(
+                                          followUpClockProvider,
+                                        )(),
+                                        timezone: tz,
+                                        currentReminderUtc:
+                                            _followUpReminderUtc,
+                                      );
+                                  if (picked != null && mounted) {
+                                    setState(() {
+                                      _followUpReminderUtc = picked;
+                                      _followUpDone = false;
+                                      _reminderEdited = true;
+                                    });
+                                  }
+                                },
+                                onRemoveReminder: () => setState(() {
+                                  _followUpReminderUtc = null;
+                                  _reminderEdited = true;
+                                }),
+                                onMarkDone: () => setState(() {
+                                  _followUpDone = true;
+                                  _reminderEdited = true;
+                                }),
+                                onReopen: () => setState(() {
+                                  _followUpDone = false;
+                                  _reminderEdited = true;
+                                }),
+                              ),
+                            ],
                           ],
                         ),
                       ),

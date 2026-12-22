@@ -76,6 +76,11 @@ enum Licence {
 /// a mixed file is never reported as permissive.
 Licence classifyLicence(String text) {
   final t = text.toUpperCase();
+  // Check MPL-2.0 before GPL/LGPL/AGPL because MPL-2.0 section 1.12 names
+  // those licences when defining "Secondary License".
+  if (t.contains('MOZILLA PUBLIC LICENSE') && t.contains('VERSION 2.0')) {
+    return Licence.mpl;
+  }
   if (t.contains('GNU AFFERO') ||
       (t.contains('GNU GENERAL PUBLIC') && !t.contains('LESSER'))) {
     return Licence.gpl;
@@ -111,6 +116,7 @@ class AuditedPackage {
     required this.source,
     required this.dependency,
     required this.inApp,
+    required this.shippedInApp,
     required this.licence,
     required this.licenceText,
     required this.copyright,
@@ -128,6 +134,11 @@ class AuditedPackage {
   /// Reachable from the app's `dependencies` (not only dev dependencies),
   /// so its code can end up in a release build.
   final bool inApp;
+
+  /// Reachable from the app's `dependencies` without crossing a plugin
+  /// implementation restricted to platforms Attenlume does not ship (Linux,
+  /// macOS, web).
+  final bool shippedInApp;
   final Licence licence;
 
   /// Licence text with LF line endings, or null when not reproduced here.
@@ -162,6 +173,30 @@ class LicenceAudit {
       }
     }
 
+    // Packages reachable on platforms Attenlume ships (Android, iOS, Windows).
+    // Plugins whose flutter.plugin.platforms only lists unshipped targets
+    // (Linux, macOS, web) stay listed in THIRD_PARTY_NOTICES.md, but their
+    // transitive dependencies are not flagged as shipped copyleft.
+    const shippedPlatforms = {'android', 'ios', 'windows'};
+    final shippedInApp = <String>{};
+    final shippedQueue = [
+      ...(pubspec['dependencies'] as YamlMap).keys.cast<String>(),
+    ];
+    while (shippedQueue.isNotEmpty) {
+      final name = shippedQueue.removeLast();
+      if (!shippedInApp.add(name)) continue;
+      final root = roots[name];
+      if (root == null) continue;
+      final pkgSpec = loadYaml(
+        File('${root.path}/pubspec.yaml').readAsStringSync(),
+      ) as YamlMap;
+      if (_isUnshippedPlatformPlugin(pkgSpec, shippedPlatforms)) continue;
+      final deps = pkgSpec['dependencies'];
+      if (deps is YamlMap) {
+        shippedQueue.addAll(deps.keys.cast<String>().where(locked.containsKey));
+      }
+    }
+
     final packages = <AuditedPackage>[];
     for (final name in locked.keys.toList()..sort()) {
       final entry = locked[name]!;
@@ -180,6 +215,7 @@ class LicenceAudit {
           source: source,
           dependency: entry['dependency'] as String,
           inApp: inApp.contains(name),
+          shippedInApp: shippedInApp.contains(name),
           licence: isEngine ? Licence.flutterEngine : classifyLicence(raw),
           licenceText: isEngine || raw.isEmpty ? null : _cleanText(raw),
           copyright: isEngine ? const [] : _copyrightLines(raw),
@@ -191,10 +227,17 @@ class LicenceAudit {
 
   final List<AuditedPackage> packages;
 
-  /// Packages in the app whose licence is not permissive or not recognised.
-  /// Build and test tools are not distributed, so they are only listed.
+  /// Packages shipped in the app (Android, iOS, Windows) whose licence is not
+  /// permissive or not recognised. Build/test tools and transitive packages
+  /// reachable only through unshipped-platform plugins are not flagged.
   List<AuditedPackage> get flagged =>
-      packages.where((p) => p.inApp && !p.licence.permissive).toList();
+      packages.where((p) => p.shippedInApp && !p.licence.permissive).toList();
+
+  /// Non-permissive packages reachable only through plugins for platforms
+  /// Attenlume does not ship (Linux, macOS, web).
+  List<AuditedPackage> get unshippedOnlyNonPermissive => packages
+      .where((p) => p.inApp && !p.shippedInApp && !p.licence.permissive)
+      .toList();
 
   /// The full THIRD_PARTY_NOTICES.md, deterministic for a given lock file.
   String renderNotices(String fontLicence) {
@@ -234,7 +277,17 @@ class LicenceAudit {
       ..writeln(
         '- Packages in the app with a copyleft or unrecognised licence: '
         '${flagged.isEmpty ? 'none' : flagged.map((p) => '`${p.name}`').join(', ')}.',
-      )
+      );
+    final unshipped = unshippedOnlyNonPermissive;
+    if (unshipped.isNotEmpty) {
+      out.writeln(
+        '- Non-permissive packages reachable only through unshipped-platform '
+        'plugins (Linux, macOS or web — not shipped in Android, iOS or '
+        'Windows builds): '
+        '${unshipped.map((p) => '`${p.name}` (${p.licence.id})').join(', ')}.',
+      );
+    }
+    out
       ..writeln()
       ..writeln('## Packages in the app')
       ..writeln()
@@ -348,6 +401,18 @@ The Attenlume name, logos and app icon in `assets/brand/` and `design/` belong t
 |---|---|---|
 | Lucide icons (design guide) | ISC | Not added yet. Flutter wrappers `lucide_icons_flutter` and `flutter_lucide` are MIT and maintained; `lucide_icons` is stale (Dart 2). Choose in the first UI task and re-run this audit. |
 ''';
+
+bool _isUnshippedPlatformPlugin(YamlMap pkgSpec, Set<String> shippedPlatforms) {
+  final flutter = pkgSpec['flutter'];
+  if (flutter is! YamlMap) return false;
+  final plugin = flutter['plugin'];
+  if (plugin is! YamlMap) return false;
+  final platforms = plugin['platforms'];
+  if (platforms is! YamlMap || platforms.isEmpty) return false;
+  return platforms.keys.cast<Object?>().every(
+    (k) => k is String && !shippedPlatforms.contains(k),
+  );
+}
 
 Map<String, Directory> _packageRoots() {
   final configFile = File(packageConfigPath);

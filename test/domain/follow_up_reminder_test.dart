@@ -1,0 +1,208 @@
+import 'package:attenlume/data/local_database/builtin_activity_types.dart';
+import 'package:attenlume/domain/models/activity.dart';
+import 'package:attenlume/domain/models/enums.dart';
+import 'package:attenlume/domain/services/follow_up_reminder.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+ActivitySummary _summary(
+  String id, {
+  String title = 'Conversation',
+  String? contactName,
+  String? followUpText = 'Follow up',
+  DateTime? reminderUtc,
+  bool done = false,
+  DateTime? createdAt,
+}) {
+  final at = createdAt ?? DateTime.utc(2026, 3, 27, 10, 0);
+  final typeDef = builtinActivityTypes.firstWhere(
+    (t) => t.key == 'business_conversation',
+  );
+  final type = ActivityType(
+    id: typeDef.id,
+    key: typeDef.key,
+    label: typeDef.label,
+    icon: typeDef.icon,
+    isBuiltin: true,
+    sortOrder: 0,
+    createdAt: at,
+    updatedAt: at,
+  );
+  return ActivitySummary(
+    activity: Activity(
+      id: id,
+      conferenceId: 'conf-1',
+      typeId: type.id,
+      title: title,
+      speakerNames: const [],
+      tags: const [],
+      status: ActivityStatus.completed,
+      recordingPermissionStatus: RecordingPermissionStatus.participantAware,
+      isPrivate: false,
+      contactName: contactName,
+      followUpText: followUpText,
+      followUpReminderUtc: reminderUtc,
+      followUpDone: done,
+      createdAt: at,
+      updatedAt: at,
+    ),
+    type: type,
+    effectiveProfile: RecordingProfile.balanced,
+    statusPillStatus: StatusPillStatus.saved,
+    duration: Duration.zero,
+    photoCount: 0,
+    bookmarkCount: 0,
+  );
+}
+
+void main() {
+  group('P3-05 FR-ACT-08 preset times in local timezone and across DST', () {
+    test(
+      'P3-05 Tomorrow 9:00 crosses Europe/London spring forward (late March)',
+      () {
+        // Saturday 28 March 2026, 15:00 GMT.
+        final nowUtc = DateTime.utc(2026, 3, 28, 15, 0);
+        final tomorrow = computeFollowUpPresetUtc(
+          preset: FollowUpReminderPreset.tomorrow9am,
+          nowUtc: nowUtc,
+          timezone: 'Europe/London',
+        );
+        // Sunday 29 March 2026 09:00 BST == 08:00 UTC.
+        expect(tomorrow, DateTime.utc(2026, 3, 29, 8, 0));
+      },
+    );
+
+    test('P3-05 In 3 days (9:00) crosses Europe/London spring forward', () {
+      // Friday 27 March 2026, 14:30 GMT.
+      final nowUtc = DateTime.utc(2026, 3, 27, 14, 30);
+      final inThree = computeFollowUpPresetUtc(
+        preset: FollowUpReminderPreset.inThreeDays9am,
+        nowUtc: nowUtc,
+        timezone: 'Europe/London',
+      );
+      // Monday 30 March 2026 09:00 BST == 08:00 UTC.
+      expect(inThree, DateTime.utc(2026, 3, 30, 8, 0));
+    });
+
+    test(
+      'P3-05 Next week (Monday 9:00) from Monday jumps 7 days and crosses DST',
+      () {
+        // Monday 23 March 2026, 10:00 GMT.
+        final nowUtc = DateTime.utc(2026, 3, 23, 10, 0);
+        final nextMon = computeFollowUpPresetUtc(
+          preset: FollowUpReminderPreset.nextWeekMonday9am,
+          nowUtc: nowUtc,
+          timezone: 'Europe/London',
+        );
+        // Monday 30 March 2026 09:00 BST == 08:00 UTC.
+        expect(nextMon, DateTime.utc(2026, 3, 30, 8, 0));
+      },
+    );
+
+    test('P3-05 Next week (Monday 9:00) from Sunday picks the next day', () {
+      // Sunday 29 March 2026, 18:00 BST (17:00 UTC).
+      final nowUtc = DateTime.utc(2026, 3, 29, 17, 0);
+      final nextMon = computeFollowUpPresetUtc(
+        preset: FollowUpReminderPreset.nextWeekMonday9am,
+        nowUtc: nowUtc,
+        timezone: 'Europe/London',
+      );
+      // Monday 30 March 2026 09:00 BST == 08:00 UTC.
+      expect(nextMon, DateTime.utc(2026, 3, 30, 8, 0));
+    });
+  });
+
+  group('P3-05 FR-ACT-08 notification title, id, payload and sorting', () {
+    test(
+      'P3-05 title prefers contact name and falls back to activity title',
+      () {
+        final withContact = _summary(
+          'a1',
+          title: 'Conversation 1, 10:00',
+          contactName: 'Sam Sample',
+        ).activity;
+        expect(followUpNotificationTitle(withContact), 'Follow up: Sam Sample');
+
+        final withoutContact = _summary(
+          'a2',
+          title: 'Exhibit chat',
+          contactName: '   ',
+        ).activity;
+        expect(
+          followUpNotificationTitle(withoutContact),
+          'Follow up: Exhibit chat',
+        );
+      },
+    );
+
+    test(
+      'P3-05 notification id is deterministic and avoids foreground id 1001',
+      () {
+        final id1 = followUpNotificationId('act-1');
+        final id2 = followUpNotificationId('act-1');
+        final id3 = followUpNotificationId('act-2');
+        expect(id1, id2);
+        expect(id1, isNot(equals(id3)));
+        expect(id1, greaterThanOrEqualTo(100000));
+      },
+    );
+
+    test('P3-05 payload round-trips and rejects malformed input', () {
+      final encoded = encodeFollowUpPayload(
+        conferenceId: 'c1',
+        activityId: 'a1',
+      );
+      expect(
+        decodeFollowUpPayload(encoded),
+        const FollowUpNotificationTap(conferenceId: 'c1', activityId: 'a1'),
+      );
+      expect(decodeFollowUpPayload('not json'), isNull);
+      expect(decodeFollowUpPayload('{}'), isNull);
+    });
+
+    test(
+      'P3-05 sortPendingFollowUps orders due, upcoming, then no reminder',
+      () {
+        final now = DateTime.utc(2026, 11, 4, 12, 0);
+        final items = [
+          _summary(
+            'no-rem',
+            reminderUtc: null,
+            createdAt: DateTime.utc(2026, 11, 4, 9, 0),
+          ),
+          _summary(
+            'upcoming-late',
+            reminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+          ),
+          _summary(
+            'done',
+            reminderUtc: DateTime.utc(2026, 11, 4, 8, 0),
+            done: true,
+          ),
+          _summary(
+            'blank',
+            followUpText: '   ',
+            reminderUtc: DateTime.utc(2026, 11, 4, 8, 0),
+          ),
+          _summary('due-now', reminderUtc: now),
+          _summary(
+            'overdue-earliest',
+            reminderUtc: DateTime.utc(2026, 11, 3, 9, 0),
+          ),
+          _summary(
+            'upcoming-soon',
+            reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+          ),
+        ];
+
+        final sorted = sortPendingFollowUps(items, now);
+        expect(sorted.map((s) => s.activity.id).toList(), [
+          'overdue-earliest',
+          'due-now',
+          'upcoming-soon',
+          'upcoming-late',
+          'no-rem',
+        ]);
+      },
+    );
+  });
+}

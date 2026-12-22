@@ -15,10 +15,11 @@ val keyProperties = Properties().apply {
 
 android {
     namespace = "com.samlytics.attenlume"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -63,6 +64,7 @@ kotlin {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     implementation("androidx.core:core-ktx:1.13.1")
     // AppCompat themes for the local_auth prompt on Android 8 and below (ADR-041).
     implementation("androidx.appcompat:appcompat:1.7.0")

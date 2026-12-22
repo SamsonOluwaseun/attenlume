@@ -61,6 +61,15 @@ add_subdirectory("runner")
 # The plugin forces BUILD_SHARED_LIBS=ON before adding whisper.cpp. Run our
 # settings at whisper.cpp's project() boundary, after that forced cache write.
 set("CMAKE_PROJECT_whisper.cpp_INCLUDE" "${CMAKE_CURRENT_SOURCE_DIR}/whisper_static.cmake")
+# flutter_local_notifications_windows requires MSVC ATL (atlbase.h), which is
+# not installed on this Windows toolchain. Keep Windows follow-up reminders
+# list-only (P3-05, FR-ACT-08) by skipping that FFI plugin; Android and iOS
+# keep full local notifications.
+macro(add_subdirectory _al_source_dir)
+  if(NOT "${_al_source_dir}" MATCHES "flutter_local_notifications_windows")
+    _add_subdirectory("${_al_source_dir}" ${ARGN})
+  endif()
+endmacro()
 include(flutter/generated_plugins.cmake)
 unset("CMAKE_PROJECT_whisper.cpp_INCLUDE")
 

@@ -1,0 +1,255 @@
+/// Pure Dart follow-up reminder scheduling math, sorting, formatting, and
+/// notification payload helpers (P3-05, FR-ACT-08).
+library;
+
+import 'dart:convert';
+
+import 'package:timezone/timezone.dart' as tz;
+
+import '../models/activity.dart';
+import 'activity_title.dart';
+
+/// Quick reminder presets offered when setting a follow-up reminder.
+enum FollowUpReminderPreset {
+  tomorrow9am('Tomorrow 9:00'),
+  inThreeDays9am('In 3 days (9:00)'),
+  nextWeekMonday9am('Next week (Monday 9:00)');
+
+  const FollowUpReminderPreset(this.label);
+  final String label;
+}
+
+/// Which group a pending follow-up belongs to on the conference home screen.
+enum FollowUpBucket { due, upcoming, noReminder }
+
+/// The conversation referenced by a tapped follow-up reminder notification.
+class FollowUpNotificationTap {
+  const FollowUpNotificationTap({
+    required this.conferenceId,
+    required this.activityId,
+  });
+
+  final String conferenceId;
+  final String activityId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FollowUpNotificationTap &&
+      other.conferenceId == conferenceId &&
+      other.activityId == activityId;
+
+  @override
+  int get hashCode => Object.hash(conferenceId, activityId);
+
+  @override
+  String toString() =>
+      'FollowUpNotificationTap(conferenceId: $conferenceId, activityId: $activityId)';
+}
+
+tz.Location _resolveLocation(String timezone) {
+  ensureTimeZonesLoaded();
+  try {
+    return tz.getLocation(timezone);
+  } on tz.LocationNotFoundException {
+    return tz.UTC;
+  }
+}
+
+/// Computes the UTC instant for [preset] relative to [nowUtc] in the local
+/// IANA [timezone], preserving local 09:00 across DST changes (e.g.
+/// Europe/London in late March).
+DateTime computeFollowUpPresetUtc({
+  required FollowUpReminderPreset preset,
+  required DateTime nowUtc,
+  required String timezone,
+}) {
+  final location = _resolveLocation(timezone);
+  final nowLocal = tz.TZDateTime.from(nowUtc.toUtc(), location);
+  final int daysAhead;
+  switch (preset) {
+    case FollowUpReminderPreset.tomorrow9am:
+      daysAhead = 1;
+    case FollowUpReminderPreset.inThreeDays9am:
+      daysAhead = 3;
+    case FollowUpReminderPreset.nextWeekMonday9am:
+      // Monday -> +7, Tuesday -> +6, ..., Sunday -> +1.
+      daysAhead = 8 - nowLocal.weekday;
+  }
+  return tz.TZDateTime(
+    location,
+    nowLocal.year,
+    nowLocal.month,
+    nowLocal.day + daysAhead,
+    9,
+    0,
+  ).toUtc();
+}
+
+/// Converts a local wall-clock date/time in [timezone] to UTC.
+DateTime localDateTimeToUtc({
+  required int year,
+  required int month,
+  required int day,
+  required int hour,
+  required int minute,
+  required String timezone,
+}) {
+  final location = _resolveLocation(timezone);
+  return tz.TZDateTime(location, year, month, day, hour, minute).toUtc();
+}
+
+/// Deterministic non-negative 32-bit notification ID for [activityId], offset
+/// well clear of `RecordingForegroundService.NOTIFICATION_ID` (1001).
+int followUpNotificationId(String activityId) {
+  // FNV-1a 32-bit hash.
+  var hash = 0x811c9dc5;
+  for (final unit in activityId.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0xFFFFFFFF;
+  }
+  return 100000 + (hash & 0x3FFFFFFF);
+}
+
+/// Title shown in the reminder notification: contact name when present,
+/// otherwise the activity title.
+String followUpNotificationTitle(Activity activity) {
+  final contact = activity.contactName?.trim() ?? '';
+  final target = contact.isNotEmpty ? contact : activity.title.trim();
+  return 'Follow up: $target';
+}
+
+/// Body shown in the reminder notification.
+String followUpNotificationBody(Activity activity) =>
+    (activity.followUpText ?? '').trim();
+
+/// True when [activity] has a non-blank follow-up action.
+bool hasFollowUpAction(Activity activity) =>
+    (activity.followUpText ?? '').trim().isNotEmpty;
+
+/// Classifies [activity] into due/overdue, upcoming, or no reminder.
+FollowUpBucket followUpBucketFor(Activity activity, DateTime nowUtc) {
+  final reminder = activity.followUpReminderUtc;
+  if (reminder == null) return FollowUpBucket.noReminder;
+  final now = nowUtc.toUtc();
+  return !reminder.toUtc().isAfter(now)
+      ? FollowUpBucket.due
+      : FollowUpBucket.upcoming;
+}
+
+/// Filters to pending follow-ups (non-blank follow-up action and not done) and
+/// orders them: due or overdue first (earliest first), then upcoming (soonest
+/// first), then without a reminder (chronological).
+List<ActivitySummary> sortPendingFollowUps(
+  List<ActivitySummary> summaries,
+  DateTime nowUtc,
+) {
+  final now = nowUtc.toUtc();
+  final pending = summaries
+      .where((s) => hasFollowUpAction(s.activity) && !s.activity.followUpDone)
+      .toList();
+
+  int bucketRank(Activity a) => switch (followUpBucketFor(a, now)) {
+    FollowUpBucket.due => 0,
+    FollowUpBucket.upcoming => 1,
+    FollowUpBucket.noReminder => 2,
+  };
+
+  DateTime chronologicalOf(Activity a) =>
+      (a.actualStart ?? a.plannedStart ?? a.createdAt).toUtc();
+
+  pending.sort((x, y) {
+    final ax = x.activity;
+    final ay = y.activity;
+    final byBucket = bucketRank(ax).compareTo(bucketRank(ay));
+    if (byBucket != 0) return byBucket;
+    if (ax.followUpReminderUtc != null && ay.followUpReminderUtc != null) {
+      final byReminder = ax.followUpReminderUtc!.toUtc().compareTo(
+        ay.followUpReminderUtc!.toUtc(),
+      );
+      if (byReminder != 0) return byReminder;
+    } else {
+      final byTime = chronologicalOf(ax).compareTo(chronologicalOf(ay));
+      if (byTime != 0) return byTime;
+    }
+    final byCreated = ax.createdAt.toUtc().compareTo(ay.createdAt.toUtc());
+    if (byCreated != 0) return byCreated;
+    return ax.id.compareTo(ay.id);
+  });
+
+  return pending;
+}
+
+const _weekdaysShort = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const _monthsShort = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+/// Formats [reminderUtc] in local [timezone] in UK English, e.g.
+/// "Today, 09:00", "Tomorrow, 09:00", "Mon 2 Nov, 09:00", or
+/// "2 Nov 2027, 09:00" when in a different year from [nowUtc].
+String formatFollowUpReminderTime(
+  DateTime reminderUtc, {
+  required DateTime nowUtc,
+  required String timezone,
+}) {
+  final location = _resolveLocation(timezone);
+  final local = tz.TZDateTime.from(reminderUtc.toUtc(), location);
+  final nowLocal = tz.TZDateTime.from(nowUtc.toUtc(), location);
+
+  String two(int n) => n.toString().padLeft(2, '0');
+  final time = '${two(local.hour)}:${two(local.minute)}';
+
+  final targetDay = DateTime.utc(local.year, local.month, local.day);
+  final today = DateTime.utc(nowLocal.year, nowLocal.month, nowLocal.day);
+  final diffDays = targetDay.difference(today).inDays;
+
+  if (diffDays == 0) return 'Today, $time';
+  if (diffDays == 1) return 'Tomorrow, $time';
+
+  final month = _monthsShort[local.month - 1];
+  if (local.year != nowLocal.year) {
+    return '${local.day} $month ${local.year}, $time';
+  }
+  final weekday = _weekdaysShort[local.weekday - 1];
+  return '$weekday ${local.day} $month, $time';
+}
+
+/// Encodes a notification payload identifying the conversation to open on tap.
+String encodeFollowUpPayload({
+  required String conferenceId,
+  required String activityId,
+}) => jsonEncode({'conferenceId': conferenceId, 'activityId': activityId});
+
+/// Decodes a notification payload produced by [encodeFollowUpPayload].
+FollowUpNotificationTap? decodeFollowUpPayload(String? payload) {
+  if (payload == null || payload.isEmpty) return null;
+  try {
+    final decoded = jsonDecode(payload);
+    if (decoded is! Map<String, dynamic>) return null;
+    final conferenceId = decoded['conferenceId'];
+    final activityId = decoded['activityId'];
+    if (conferenceId is! String ||
+        conferenceId.isEmpty ||
+        activityId is! String ||
+        activityId.isEmpty) {
+      return null;
+    }
+    return FollowUpNotificationTap(
+      conferenceId: conferenceId,
+      activityId: activityId,
+    );
+  } on FormatException {
+    return null;
+  }
+}

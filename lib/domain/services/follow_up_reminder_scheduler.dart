@@ -1,0 +1,73 @@
+/// Platform abstraction for scheduling follow-up reminder notifications
+/// (P3-05, FR-ACT-08).
+library;
+
+import '../models/activity.dart';
+import 'follow_up_reminder.dart';
+
+/// Outcome of asking the platform to schedule a follow-up reminder.
+enum ReminderScheduleStatus {
+  /// Scheduled with the OS notification service.
+  scheduled,
+
+  /// The reminder is saved in the database, but notification permission is off.
+  permissionDenied,
+
+  /// This platform does not support scheduling local notifications; the
+  /// follow-ups list still shows the reminder.
+  unsupported,
+}
+
+/// Schedules and cancels local follow-up reminder notifications.
+abstract interface class FollowUpReminderScheduler {
+  /// Initializes the underlying notification plugin and tap callbacks.
+  Future<void> initialize();
+
+  /// Stream of notification taps received while the app is running or resumed.
+  Stream<FollowUpNotificationTap> get taps;
+
+  /// Returns and clears the notification tap that cold-launched the app, if any.
+  Future<FollowUpNotificationTap?> takeInitialTap();
+
+  /// Whether the app currently has permission to post notifications.
+  /// Returns `null` when permission cannot be queried on this platform.
+  Future<bool?> hasPermission();
+
+  /// Schedules (or replaces) the notification for [activity].
+  ///
+  /// When [requestPermission] is true, asks the OS for notification permission
+  /// if not yet granted (Android 13+ / iOS). Never throws on permission denial.
+  Future<ReminderScheduleStatus> schedule(
+    Activity activity, {
+    bool requestPermission = false,
+  });
+
+  /// Cancels any scheduled or shown notification for [activityId].
+  Future<void> cancel(String activityId);
+}
+
+/// No-op scheduler used in tests or unsupported platforms.
+class NoopFollowUpReminderScheduler implements FollowUpReminderScheduler {
+  const NoopFollowUpReminderScheduler();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Stream<FollowUpNotificationTap> get taps => const Stream.empty();
+
+  @override
+  Future<FollowUpNotificationTap?> takeInitialTap() async => null;
+
+  @override
+  Future<bool?> hasPermission() async => null;
+
+  @override
+  Future<ReminderScheduleStatus> schedule(
+    Activity activity, {
+    bool requestPermission = false,
+  }) async => ReminderScheduleStatus.unsupported;
+
+  @override
+  Future<void> cancel(String activityId) async {}
+}

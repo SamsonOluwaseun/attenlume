@@ -9,6 +9,7 @@ import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
 import '../../domain/services/device_timezone.dart';
 import '../../shared/utilities/date_formatters.dart';
+import '../reminders/follow_up_reminder_providers.dart';
 import 'conference_delete_dialog.dart';
 import 'conference_home_screen.dart';
 import 'profile_bulk_change_dialog.dart';
@@ -356,6 +357,13 @@ class _ConferenceWizardScreenState
 
     if (conf.isArchived) {
       await repo.unarchive(conf.id);
+      try {
+        await ref
+            .read(followUpReminderCoordinatorProvider)
+            .onConferenceRestored(conf.id);
+      } on Object {
+        // Never block unarchiving on notification rescheduling.
+      }
       if (mounted) {
         setState(() {
           _existingConference = conf;
@@ -388,6 +396,13 @@ class _ConferenceWizardScreenState
 
       if (confirmed == true) {
         await repo.archive(conf.id);
+        try {
+          await ref
+              .read(followUpReminderCoordinatorProvider)
+              .onConferenceArchived(conf.id);
+        } on Object {
+          // Never block archiving on notification cancellation.
+        }
         if (mounted) {
           Navigator.of(context).pop();
         }

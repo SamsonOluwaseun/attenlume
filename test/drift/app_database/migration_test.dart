@@ -8,6 +8,7 @@ import 'generated/schema.dart';
 import 'generated/schema_v1.dart' as v1;
 import 'generated/schema_v2.dart' as v2;
 import 'generated/schema_v3.dart' as v3;
+import 'generated/schema_v4.dart' as v4;
 
 // Schema dumps live in drift_schemas/. After bumping schemaVersion run:
 //   dart run drift_dev make-migrations
@@ -120,6 +121,66 @@ void main() {
           final activities = await newDb.select(newDb.activities).get();
           expect(activities.single.title, 'Data Mesh in Practice');
           expect(await newDb.select(newDb.plannedSessions).get(), isEmpty);
+        },
+      );
+    });
+
+    test('P3-05 FR-ACT-08 v3 to v4 keeps activities and defaults follow-up '
+        'reminder columns to null and false', () async {
+      final at = DateTime.utc(2026, 12, 22, 9).toIso8601String();
+      const conferenceId = 'aaaaaaaa-0000-4000-8000-000000000011';
+      final conference = v3.ConferencesData(
+        createdAt: at,
+        updatedAt: at,
+        id: conferenceId,
+        name: 'Samlytics Conference 2026',
+        timezone: 'Europe/London',
+        requestedOutputs: '[]',
+        defaultRecordingProfile: 'balanced',
+      );
+      final type = v3.ActivityTypesData(
+        createdAt: at,
+        updatedAt: at,
+        id: builtinActivityTypes.first.id,
+        key: builtinActivityTypes.first.key,
+        label: builtinActivityTypes.first.label,
+        icon: builtinActivityTypes.first.icon,
+        isBuiltin: 1,
+        sortOrder: 0,
+      );
+      final activity = v3.ActivitiesData(
+        createdAt: at,
+        updatedAt: at,
+        id: 'aaaaaaaa-0000-4000-8000-000000000012',
+        conferenceId: conferenceId,
+        typeId: builtinActivityTypes.first.id,
+        title: 'Conversation with Sam',
+        speakerNames: '["Samlytics Data Services"]',
+        tags: '[]',
+        status: 'completed',
+        recordingPermissionStatus: 'participant_aware',
+        isPrivate: 0,
+        followUpText: 'Email slides tomorrow',
+      );
+
+      await verifier.testWithDataIntegrity(
+        oldVersion: 3,
+        newVersion: 4,
+        createOld: v3.DatabaseAtV3.new,
+        createNew: v4.DatabaseAtV4.new,
+        openTestedDatabase: AppDatabase.new,
+        createItems: (batch, oldDb) {
+          batch.insert(oldDb.conferences, conference);
+          batch.insert(oldDb.activityTypes, type);
+          batch.insert(oldDb.activities, activity);
+        },
+        validateItems: (newDb) async {
+          final activities = await newDb.select(newDb.activities).get();
+          expect(activities, hasLength(1));
+          expect(activities.single.title, 'Conversation with Sam');
+          expect(activities.single.followUpText, 'Email slides tomorrow');
+          expect(activities.single.followUpReminderUtc == null, isTrue);
+          expect(activities.single.followUpDone, 0);
         },
       );
     });

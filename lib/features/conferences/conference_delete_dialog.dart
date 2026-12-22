@@ -11,6 +11,7 @@ import '../../domain/models/conference.dart';
 import '../../domain/services/recording_state.dart';
 import '../capture/recording_providers.dart';
 import '../export/export_providers.dart';
+import '../reminders/follow_up_reminder_providers.dart';
 
 /// Whether a conference delete is running [P1-61]. Shortcuts that start a
 /// recording wait for it, so none starts on a session being deleted.
@@ -154,6 +155,13 @@ class _ConferenceDeleteDialogState
     final route = ModalRoute.of(context)!;
     try {
       await ref.read(conferenceRepositoryProvider).archive(conference.id);
+      try {
+        await ref
+            .read(followUpReminderCoordinatorProvider)
+            .onConferenceArchived(conference.id);
+      } on Object {
+        // Never fail archiving if cancelling notifications throws.
+      }
     } on Object {
       if (mounted) {
         setState(() {
@@ -258,6 +266,13 @@ class _ConferenceDeleteDialogState
             // The records are gone; staged files left now are removed at
             // the next start.
             await area.remove(conference.id);
+            try {
+              await ref
+                  .read(followUpReminderCoordinatorProvider)
+                  .onConferenceDeleted(ids);
+            } on Object {
+              // Never fail closing the dialog after the records are gone.
+            }
           } else {
             try {
               left = await area.restore(conference.id, ids);

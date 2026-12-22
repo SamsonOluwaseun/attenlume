@@ -1,0 +1,274 @@
+/// `flutter_local_notifications` implementation of
+/// [FollowUpReminderScheduler] (P3-05, FR-ACT-08).
+///
+/// Android uses `AndroidScheduleMode.inexactAllowWhileIdle` only (no exact
+/// alarm permissions, Play policy). iOS reuses the plugin once the Mac adds
+/// the `UNUserNotificationCenter` delegate hook. Windows uses
+/// [NoopFollowUpReminderScheduler] (list-only) because
+/// `flutter_local_notifications_windows` requires MSVC ATL (`atlbase.h`).
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:timezone/timezone.dart' as tz;
+
+import '../../domain/models/activity.dart';
+import '../../domain/services/activity_title.dart';
+import '../../domain/services/device_timezone.dart';
+import '../../domain/services/follow_up_reminder.dart';
+import '../../domain/services/follow_up_reminder_scheduler.dart';
+
+class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
+  LocalFollowUpReminderScheduler({
+    FlutterLocalNotificationsPlugin? plugin,
+    this.timezoneService = const DeviceTimezoneService(),
+  }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
+
+  static const channelId = 'attenlume_follow_up_reminders';
+  static const channelName = 'Follow-up reminders';
+  static const channelDescription =
+      'Reminders to follow up after conference conversations';
+
+  final FlutterLocalNotificationsPlugin _plugin;
+  final DeviceTimezoneService timezoneService;
+
+  final _taps = StreamController<FollowUpNotificationTap>.broadcast();
+  bool _initialized = false;
+  bool _initFailed = false;
+  bool _checkedInitialTap = false;
+  bool _disposed = false;
+
+  @override
+  Stream<FollowUpNotificationTap> get taps => _taps.stream;
+
+  Future<void> _configureLocalTimezone() async {
+    ensureTimeZonesLoaded();
+    final tzName = await timezoneService.detectTimezone();
+    try {
+      tz.setLocalLocation(tz.getLocation(tzName));
+    } on tz.LocationNotFoundException {
+      tz.setLocalLocation(tz.UTC);
+    }
+  }
+
+  @override
+  Future<void> initialize() async {
+    if (_initialized || _initFailed) return;
+    try {
+      ensureTimeZonesLoaded();
+      const settings = InitializationSettings(
+        android: AndroidInitializationSettings('@drawable/ic_tile_record'),
+        // Request permission when the user first sets a reminder, not at
+        // cold launch (calm UX, ADR-029).
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
+      );
+      await _plugin.initialize(
+        settings: settings,
+        onDidReceiveNotificationResponse: _handleResponse,
+      );
+      _initialized = true;
+    } on MissingPluginException {
+      _initFailed = true;
+    } on UnsupportedError {
+      _initFailed = true;
+    } on PlatformException {
+      _initFailed = true;
+    } on ArgumentError {
+      _initFailed = true;
+    } on Object {
+      _initFailed = true;
+    }
+  }
+
+  void _handleResponse(NotificationResponse response) {
+    final tap = decodeFollowUpPayload(response.payload);
+    if (tap != null && !_disposed && !_taps.isClosed) {
+      _taps.add(tap);
+    }
+  }
+
+  @override
+  Future<FollowUpNotificationTap?> takeInitialTap() async {
+    if (_checkedInitialTap) return null;
+    _checkedInitialTap = true;
+    await initialize();
+    if (!_initialized) return null;
+    try {
+      final details = await _plugin.getNotificationAppLaunchDetails();
+      if (details?.didNotificationLaunchApp != true) return null;
+      return decodeFollowUpPayload(details?.notificationResponse?.payload);
+    } on MissingPluginException {
+      return null;
+    } on UnsupportedError {
+      return null;
+    } on PlatformException {
+      return null;
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool?> hasPermission() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return null;
+    await initialize();
+    if (!_initialized) return null;
+    try {
+      if (Platform.isAndroid) {
+        final android = _plugin
+            .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin
+            >();
+        return await android?.areNotificationsEnabled();
+      }
+      if (Platform.isIOS) {
+        final ios = _plugin
+            .resolvePlatformSpecificImplementation<
+              IOSFlutterLocalNotificationsPlugin
+            >();
+        final options = await ios?.checkPermissions();
+        if (options == null) return null;
+        return options.isEnabled || options.isAlertEnabled;
+      }
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on Object {
+      return null;
+    }
+    return null;
+  }
+
+  Future<bool> _ensurePermission({required bool requestPermission}) async {
+    if (Platform.isAndroid) {
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
+      if (android == null) return false;
+      final enabled = await android.areNotificationsEnabled();
+      if (enabled == true) return true;
+      if (!requestPermission) return false;
+      final granted = await android.requestNotificationsPermission();
+      return granted == true;
+    }
+    if (Platform.isIOS) {
+      final ios = _plugin
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >();
+      if (ios == null) return false;
+      final current = await ios.checkPermissions();
+      if (current != null && (current.isEnabled || current.isAlertEnabled)) {
+        return true;
+      }
+      if (!requestPermission) return false;
+      final granted = await ios.requestPermissions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      return granted == true;
+    }
+    // Windows toast notifications do not expose a runtime permission prompt.
+    return true;
+  }
+
+  @override
+  Future<ReminderScheduleStatus> schedule(
+    Activity activity, {
+    bool requestPermission = false,
+  }) async {
+    final reminderUtc = activity.followUpReminderUtc;
+    if (reminderUtc == null) return ReminderScheduleStatus.unsupported;
+    await initialize();
+    if (!_initialized) return ReminderScheduleStatus.unsupported;
+
+    try {
+      await _configureLocalTimezone();
+      final permitted = await _ensurePermission(
+        requestPermission: requestPermission,
+      );
+      if (!permitted) return ReminderScheduleStatus.permissionDenied;
+
+      final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.local);
+      if (!scheduledDate.isAfter(tz.TZDateTime.now(tz.local))) {
+        return ReminderScheduleStatus.scheduled;
+      }
+
+      const details = NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          channelDescription: channelDescription,
+          importance: Importance.high,
+          priority: Priority.high,
+          icon: '@drawable/ic_tile_record',
+        ),
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+      );
+
+      await _plugin.zonedSchedule(
+        id: followUpNotificationId(activity.id),
+        scheduledDate: scheduledDate,
+        notificationDetails: details,
+        // Play policy: inexact alarms only; no SCHEDULE_EXACT_ALARM /
+        // USE_EXACT_ALARM permissions.
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: followUpNotificationTitle(activity),
+        body: followUpNotificationBody(activity),
+        payload: encodeFollowUpPayload(
+          conferenceId: activity.conferenceId,
+          activityId: activity.id,
+        ),
+      );
+      return ReminderScheduleStatus.scheduled;
+    } on MissingPluginException {
+      return ReminderScheduleStatus.unsupported;
+    } on UnsupportedError {
+      return ReminderScheduleStatus.unsupported;
+    } on PlatformException {
+      return ReminderScheduleStatus.unsupported;
+    } on ArgumentError {
+      return ReminderScheduleStatus.unsupported;
+    } on Object {
+      return ReminderScheduleStatus.unsupported;
+    }
+  }
+
+  @override
+  Future<void> cancel(String activityId) async {
+    await initialize();
+    if (!_initialized) return;
+    try {
+      await _plugin.cancel(id: followUpNotificationId(activityId));
+    } on MissingPluginException {
+      // Unsupported in this environment.
+    } on UnsupportedError {
+      // Unsupported in this environment.
+    } on PlatformException {
+      // Keep the app usable even if the OS notification store rejects cancel.
+    } on ArgumentError {
+      // Ignore invalid notification state on desktop.
+    } on Object {
+      // Ignore best-effort cancel errors.
+    }
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+    await _taps.close();
+  }
+}

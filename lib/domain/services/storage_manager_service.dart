@@ -43,6 +43,7 @@ class StorageManagerService {
     this.exportRunning = _never,
     this.deleteFile = _deleteFile,
     this.heldActivityId = _noneHeld,
+    this.onActivitiesDeleted,
   });
 
   final ConferenceRepository conferences;
@@ -76,6 +77,11 @@ class StorageManagerService {
   /// The activity the recorder holds (recording, paused, interrupted or
   /// waiting to resume), or null when it is free.
   final String? Function() heldActivityId;
+
+  /// Called after activity rows are removed so follow-up reminders can be
+  /// cancelled (P3-05, FR-ACT-08).
+  final Future<void> Function(Iterable<String> activityIds)?
+  onActivitiesDeleted;
 
   static String? _noneHeld() => null;
 
@@ -432,6 +438,7 @@ class StorageManagerService {
     bool stays(String rel) => exists(rel) && !plan.elsewhere.contains(rel);
     var activitiesDeleted = 0;
     var activitiesKept = 0;
+    final deletedActivityIds = <String>[];
     for (final a in plan.activities) {
       final rows = plan.rows[a.id]!;
       final keep =
@@ -448,6 +455,7 @@ class StorageManagerService {
         continue;
       }
       await activities.delete(a.id);
+      deletedActivityIds.add(a.id);
       activitiesDeleted++;
       _removeEmptyFolders(
         Directory(
@@ -460,6 +468,13 @@ class StorageManagerService {
       _removeEmptyFolders(
         Directory(p.join(root.path, MediaPaths.conferenceFolder(conferenceId))),
       );
+    }
+    if (deletedActivityIds.isNotEmpty) {
+      try {
+        await onActivitiesDeleted?.call(deletedActivityIds);
+      } on Object {
+        // Never fail storage cleanup if cancelling notifications throws.
+      }
     }
     return DeleteLocalResult(
       filesDeleted: deleted,
