@@ -30,6 +30,10 @@ class ConferenceWriter {
   static const _minAnswerTokens = 256;
   static const _minMaterialTokens = 128;
 
+  /// After a refit for dense text the estimated budget may fall well below
+  /// [_minMaterialTokens] while the real count still fits.
+  static const _minRefitTokens = 16;
+
   bool _cancelled = false;
 
   /// Answer room for [kind] on this engine: the kind's own, but never more
@@ -72,8 +76,11 @@ class ConferenceWriter {
     // The fit uses a cautious estimate; the model's own tokenizer then
     // checks the whole request, and the notes are refitted tighter while
     // dense text (other scripts, numbers) runs over (Codex review round 25).
-    for (var attempt = 0; attempt < 4; attempt++) {
-      if (budget < _minMaterialTokens) break;
+    if (budget < _minMaterialTokens) {
+      throw StateError('The model context is too small for writing');
+    }
+    for (var attempt = 0; attempt < 6; attempt++) {
+      if (budget < _minRefitTokens) break;
       final candidate = fitWritingSources(sources, budget);
       // Never send a request that cannot fit the model, nor one left with
       // no session content to write from.
@@ -83,14 +90,22 @@ class ConferenceWriter {
         break;
       }
       final text = writingPrompt(bounded, candidate.lines);
-      final over = await _overBy(system, text, answer);
+      final counts = await _count(system, text);
       _checkCancelled();
-      if (over <= 0) {
+      final room = counts == null
+          ? null
+          : engine.contextTokens - answer - _overheadTokens - counts.system;
+      if (counts == null || counts.prompt <= room!) {
         fitted = candidate;
         prompt = text;
         break;
       }
-      budget -= over + _overheadTokens;
+      // Shrink in proportion to the measured density, with a margin, so
+      // text counted at several times the estimate (Chinese, Japanese)
+      // still gets a smaller selection rather than none (Codex review
+      // round 26).
+      final scaled = (budget * room / counts.prompt * 0.9).floor();
+      budget = scaled < budget ? scaled : budget - 1;
     }
     if (fitted == null || prompt == null) {
       throw StateError('The model context is too small for writing');
@@ -123,18 +138,21 @@ class ConferenceWriter {
     );
   }
 
-  /// Tokens by which [system] + [prompt] + the [answer] reserve overrun the
-  /// model context, counted with the model's tokenizer (0 or less: fits).
-  /// If counting fails, the cautious estimate the fit used stands.
-  Future<int> _overBy(String system, String prompt, int answer) async {
+  /// [system] and [prompt] counted with the model's tokenizer, or null if
+  /// counting fails, when the cautious estimate the fit used stands.
+  Future<({int system, int prompt})?> _count(
+    String system,
+    String prompt,
+  ) async {
     try {
-      final used =
-          await engine.countTokens(system) + await engine.countTokens(prompt);
-      return used + answer + _overheadTokens - engine.contextTokens;
+      return (
+        system: await engine.countTokens(system),
+        prompt: await engine.countTokens(prompt),
+      );
     } on TextGenerationCancelledException {
       rethrow;
     } on Object {
-      return 0;
+      return null;
     }
   }
 

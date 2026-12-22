@@ -544,6 +544,31 @@ void main() {
       },
     );
 
+    test('P3-03 very dense text (a token a character) still gets a smaller '
+        'selection, not a refusal (Codex review round 26)', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 2048,
+      )..tokens = (text) => text.length;
+      final draft = await ConferenceWriter(engine: engine).write(
+        WritingKind.linkedin,
+        conferenceId: 'conf-1',
+        context: const WritingContext(conferenceName: 'Expo'),
+        sources: [
+          for (var i = 0; i < 6; i++)
+            source('s$i', summary: summaryOf('s$i', text: '字' * 200)),
+        ],
+      );
+      final request = engine.requests.single;
+      expect(draft.sessionIds, isNotEmpty);
+      expect(
+        engine.tokens(request.system) +
+            engine.tokens(request.prompt) +
+            request.maxOutputTokens,
+        lessThanOrEqualTo(2048),
+      );
+    });
+
     test('P3-03 a tokenizer that fails falls back to the estimate', () async {
       final engine = FakeTextGenerationEngine(respond: (_) => 'Draft')
         ..tokens = (_) => throw StateError('no tokenizer');
