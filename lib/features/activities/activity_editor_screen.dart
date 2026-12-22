@@ -75,6 +75,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
   DateTime? _followUpReminderUtc;
   bool _followUpDone = false;
   bool _reminderEdited = false;
+  bool _pickingReminder = false;
 
   bool get _isEditing => widget.activityId != null;
 
@@ -167,6 +168,33 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
     final type = _currentType;
     if (type == null) return false;
     return consentCheckTypeKeys.contains(type.key);
+  }
+
+  Future<void> _pickFollowUpReminder() async {
+    if (_pickingReminder) return;
+    _pickingReminder = true;
+    try {
+      final tz = await resolveFollowUpTimezone(
+        ref,
+        fallback: _conference?.timezone ?? 'Europe/London',
+      );
+      if (!mounted) return;
+      final picked = await showFollowUpReminderPicker(
+        context,
+        nowUtc: ref.read(followUpClockProvider)(),
+        timezone: tz,
+        currentReminderUtc: _followUpReminderUtc,
+      );
+      if (picked != null && mounted) {
+        setState(() {
+          _followUpReminderUtc = picked;
+          _followUpDone = false;
+          _reminderEdited = true;
+        });
+      }
+    } finally {
+      _pickingReminder = false;
+    }
   }
 
   Future<void> _openCustomTypeDialog() async {
@@ -759,32 +787,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
                                         .asData
                                         ?.value ==
                                     false,
-                                onPickReminder: () async {
-                                  final tz =
-                                      ref
-                                          .read(followUpTimezoneProvider)
-                                          .asData
-                                          ?.value ??
-                                      _conference?.timezone ??
-                                      'Europe/London';
-                                  final picked =
-                                      await showFollowUpReminderPicker(
-                                        context,
-                                        nowUtc: ref.read(
-                                          followUpClockProvider,
-                                        )(),
-                                        timezone: tz,
-                                        currentReminderUtc:
-                                            _followUpReminderUtc,
-                                      );
-                                  if (picked != null && mounted) {
-                                    setState(() {
-                                      _followUpReminderUtc = picked;
-                                      _followUpDone = false;
-                                      _reminderEdited = true;
-                                    });
-                                  }
-                                },
+                                onPickReminder: _pickFollowUpReminder,
                                 onRemoveReminder: () => setState(() {
                                   _followUpReminderUtc = null;
                                   _reminderEdited = true;

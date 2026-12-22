@@ -227,7 +227,7 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
           : tz.TZDateTime.now(location);
 
       if (!scheduledDate.isAfter(nowInLocal())) {
-        await cancel(activity.id);
+        await _bestEffortCancel(activity.id);
         return ReminderScheduleStatus.expired;
       }
 
@@ -237,12 +237,12 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       if (!permitted) {
         // Cancel any previously scheduled notification so disabling
         // notifications cannot leave an older alarm at the stale time.
-        await cancel(activity.id);
+        await _bestEffortCancel(activity.id);
         return ReminderScheduleStatus.permissionDenied;
       }
 
       if (!scheduledDate.isAfter(nowInLocal())) {
-        await cancel(activity.id);
+        await _bestEffortCancel(activity.id);
         return ReminderScheduleStatus.expired;
       }
 
@@ -277,16 +277,19 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         ),
       );
       return ReminderScheduleStatus.scheduled;
-    } on MissingPluginException {
-      return ReminderScheduleStatus.unsupported;
-    } on UnsupportedError {
-      return ReminderScheduleStatus.unsupported;
-    } on PlatformException {
-      return ReminderScheduleStatus.unsupported;
-    } on ArgumentError {
-      return ReminderScheduleStatus.unsupported;
     } on Object {
+      // Cancel any previously scheduled notification so a failed replacement
+      // cannot leave an older alarm firing at the stale time.
+      await _bestEffortCancel(activity.id);
       return ReminderScheduleStatus.unsupported;
+    }
+  }
+
+  Future<void> _bestEffortCancel(String activityId) async {
+    try {
+      await cancel(activityId);
+    } on Object {
+      // Never let a cleanup cancellation failure escape or mask the result.
     }
   }
 

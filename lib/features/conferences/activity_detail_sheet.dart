@@ -71,6 +71,7 @@ class ActivityDetailSheet extends ConsumerStatefulWidget {
 class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
   late ActivitySummary _summary;
   bool _isImported = false;
+  bool _pickingReminder = false;
 
   @override
   void initState() {
@@ -79,55 +80,59 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
     _checkImported();
   }
 
-  String get _reminderTimezone =>
-      ref.read(followUpTimezoneProvider).asData?.value ?? widget.timezone;
-
   Future<void> _pickFollowUpReminder() async {
-    final act = _summary.activity;
-    final picked = await showFollowUpReminderPicker(
-      context,
-      nowUtc: ref.read(followUpClockProvider)(),
-      timezone: _reminderTimezone,
-      currentReminderUtc: act.followUpReminderUtc,
-    );
-    if (picked == null || !mounted) return;
-    final status = await ref
-        .read(followUpReminderCoordinatorProvider)
-        .setReminder(act.id, picked);
-    if (!mounted) return;
-    switch (status) {
-      case ReminderScheduleStatus.permissionDenied:
-        ref.invalidate(followUpNotificationPermissionProvider);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Reminder saved. Notifications are off, so it will show in your '
-              'Follow-ups list without an alert.',
+    if (_pickingReminder) return;
+    _pickingReminder = true;
+    try {
+      final tz = await resolveFollowUpTimezone(ref, fallback: widget.timezone);
+      if (!mounted) return;
+      final act = _summary.activity;
+      final coordinator = ref.read(followUpReminderCoordinatorProvider);
+      final picked = await showFollowUpReminderPicker(
+        context,
+        nowUtc: ref.read(followUpClockProvider)(),
+        timezone: tz,
+        currentReminderUtc: act.followUpReminderUtc,
+      );
+      if (picked == null || !mounted) return;
+      final status = await coordinator.setReminder(act.id, picked);
+      if (!mounted) return;
+      switch (status) {
+        case ReminderScheduleStatus.permissionDenied:
+          ref.invalidate(followUpNotificationPermissionProvider);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Notifications are off, so it will show in your '
+                'Follow-ups list without an alert.',
+              ),
             ),
-          ),
-        );
-      case ReminderScheduleStatus.unsupported:
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Reminder saved. Alerts are not available on this platform, so it '
-              'will show in your Follow-ups list.',
+          );
+        case ReminderScheduleStatus.unsupported:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Alerts are not available on this platform, so it '
+                'will show in your Follow-ups list.',
+              ),
             ),
-          ),
-        );
-      case ReminderScheduleStatus.expired:
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'That reminder time has already passed, so no alert was '
-              'scheduled. Choose a future time to get an alert.',
+          );
+        case ReminderScheduleStatus.expired:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'That reminder time has already passed, so no alert was '
+                'scheduled. Choose a future time to get an alert.',
+              ),
             ),
-          ),
-        );
-      case ReminderScheduleStatus.scheduled:
-        ref.invalidate(followUpNotificationPermissionProvider);
+          );
+        case ReminderScheduleStatus.scheduled:
+          ref.invalidate(followUpNotificationPermissionProvider);
+      }
+      await _refreshSummary();
+    } finally {
+      _pickingReminder = false;
     }
-    await _refreshSummary();
   }
 
   Future<void> _removeFollowUpReminder() async {

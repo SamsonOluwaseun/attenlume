@@ -32,6 +32,20 @@ final followUpTimezoneProvider = FutureProvider<String>((ref) async {
   return DeviceTimezoneService.defaultFallbackTimezone;
 });
 
+/// Resolves the detected device timezone, awaiting [followUpTimezoneProvider]
+/// while it is loading or refreshing, and falling back to [fallback] only on
+/// error.
+Future<String> resolveFollowUpTimezone(
+  WidgetRef ref, {
+  required String fallback,
+}) async {
+  try {
+    return await ref.read(followUpTimezoneProvider.future);
+  } on Object {
+    return fallback;
+  }
+}
+
 /// Whether follow-up notification permission is currently granted (`true`),
 /// denied (`false`), or not applicable on this platform (`null`).
 ///

@@ -14,6 +14,7 @@ class _FakeNotificationsPlugin extends Fake
     implements FlutterLocalNotificationsPlugin {
   bool initialized = false;
   bool throwOnCancel = false;
+  Object? throwOnSchedule;
   final scheduledCalls =
       <
         ({
@@ -49,6 +50,9 @@ class _FakeNotificationsPlugin extends Fake
     String? payload,
     DateTimeComponents? matchDateTimeComponents,
   }) async {
+    if (throwOnSchedule != null) {
+      throw throwOnSchedule!;
+    }
     scheduledCalls.add((
       id: id,
       scheduledDate: scheduledDate,
@@ -281,5 +285,88 @@ void main() {
       'Asia/Tokyo',
     );
     expect(tz.local.name, 'Asia/Tokyo');
+  });
+
+  test('P3-05 FR-ACT-08 schedule cancels old notification when replacement zonedSchedule throws', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    final first = _activity(
+      'act-1',
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final firstStatus = await scheduler.schedule(
+      first,
+      requestPermission: true,
+    );
+    expect(firstStatus, ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls, hasLength(1));
+    expect(plugin.cancelledIds, isEmpty);
+
+    plugin.throwOnSchedule = PlatformException(code: 'schedule_failed');
+    final second = _activity(
+      'act-1',
+      reminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+    );
+    final secondStatus = await scheduler.schedule(
+      second,
+      requestPermission: true,
+    );
+    expect(secondStatus, ReminderScheduleStatus.unsupported);
+    expect(plugin.cancelledIds, [followUpNotificationId('act-1')]);
+    expect(plugin.scheduledCalls, hasLength(1));
+
+    plugin.throwOnSchedule = ArgumentError('bad schedule');
+    final third = _activity(
+      'act-1',
+      reminderUtc: DateTime.utc(2026, 11, 7, 9, 0),
+    );
+    final thirdStatus = await scheduler.schedule(
+      third,
+      requestPermission: true,
+    );
+    expect(thirdStatus, ReminderScheduleStatus.unsupported);
+    expect(plugin.cancelledIds, [
+      followUpNotificationId('act-1'),
+      followUpNotificationId('act-1'),
+    ]);
+  });
+
+  test('P3-05 FR-ACT-08 schedule returns unsupported even when cleanup cancel throws after zonedSchedule failure', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      timezoneService: const _FixedTimezoneService(),
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    final first = _activity(
+      'act-2',
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    expect(
+      await scheduler.schedule(first, requestPermission: true),
+      ReminderScheduleStatus.scheduled,
+    );
+
+    plugin
+      ..throwOnSchedule = PlatformException(code: 'schedule_failed')
+      ..throwOnCancel = true;
+
+    final second = _activity(
+      'act-2',
+      reminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+    );
+    final status = await scheduler.schedule(second, requestPermission: true);
+    expect(status, ReminderScheduleStatus.unsupported);
+    expect(plugin.cancelledIds, [followUpNotificationId('act-2')]);
   });
 }

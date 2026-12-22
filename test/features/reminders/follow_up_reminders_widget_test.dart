@@ -126,6 +126,13 @@ class _MutableTimezoneService extends DeviceTimezoneService {
   Future<String> detectTimezone() async => current;
 }
 
+class _DelayedTimezoneService extends DeviceTimezoneService {
+  final completer = Completer<String>();
+
+  @override
+  Future<String> detectTimezone() => completer.future;
+}
+
 class _RecordingNotificationsPlugin extends Fake
     implements FlutterLocalNotificationsPlugin {
   final scheduledCalls =
@@ -1105,6 +1112,224 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.byType(ActivityEditorScreen), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen waits for delayed device timezone before opening reminder picker',
+    (tester) async {
+      final delayedTz = _DelayedTimezoneService();
+      final conf = await t.conference();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            deviceTimezoneServiceProvider.overrideWithValue(delayedTz),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ActivityEditorScreen(conferenceId: conf.id),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-follow-up-field')),
+        'Send slides',
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.tap(remindButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(const Key('reminder-preset-tomorrow')), findsNothing);
+
+      delayedTz.completer.complete('Asia/Tokyo');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Times are in Asia/Tokyo.'), findsOneWidget);
+      expect(find.text('Times are in Europe/London.'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      expect(scheduler.scheduled, hasLength(1));
+      expect(
+        scheduler.scheduled.single.followUpReminderUtc,
+        DateTime.utc(2026, 11, 5, 0, 0),
+      );
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityDetailSheet waits for delayed device timezone before opening reminder picker',
+    (tester) async {
+      final delayedTz = _DelayedTimezoneService();
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Stand chat',
+        followUpText: 'Email notes',
+      );
+      final summary = (await t.activities.getSummary(act.id))!;
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            deviceTimezoneServiceProvider.overrideWithValue(delayedTz),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ActivityDetailSheet(
+                summary: summary,
+                timezone: 'Europe/London',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('follow-up-remind-me-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byKey(const Key('reminder-preset-tomorrow')), findsNothing);
+
+      delayedTz.completer.complete('Asia/Tokyo');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Times are in Asia/Tokyo.'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reminder-preset-tomorrow')));
+      await tester.pumpAndSettle();
+
+      expect(
+        (await t.activities.get(act.id))!.followUpReminderUtc,
+        DateTime.utc(2026, 11, 5, 0, 0),
+      );
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen does not open picker or throw when disposed while waiting for timezone',
+    (tester) async {
+      final delayedTz = _DelayedTimezoneService();
+      final conf = await t.conference();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            deviceTimezoneServiceProvider.overrideWithValue(delayedTz),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-tz-editor'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ActivityEditorScreen(conferenceId: conf.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-tz-editor')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-follow-up-field')),
+        'Send slides',
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.tap(remindButton);
+      await tester.pump();
+
+      Navigator.of(tester.element(find.byType(ActivityEditorScreen))).pop();
+      await tester.pumpAndSettle();
+
+      delayedTz.completer.complete('Asia/Tokyo');
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('reminder-preset-tomorrow')), findsNothing);
     },
   );
 }
