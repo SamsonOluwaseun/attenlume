@@ -527,6 +527,32 @@ void main() {
     expect(find.byType(ConferenceWritingScreen), findsNothing);
   });
 
+  testWidgets('P3-03 Back stops writing before asking, so Stay keeps the '
+      'edits (Codex review round 14)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    final engine = FakeTextGenerationEngine(respond: (_) => 'New');
+    await pump(tester, engine: engine, pushed: true);
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    final gate = Completer<void>();
+    engine.gate = gate;
+    await tester.ensureVisible(find.byKey(const Key('writing-create')));
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('writing-progress')), findsOneWidget);
+    await tester.pageBack();
+    await tester.pump();
+    expect(find.text('Leave without saving?'), findsOneWidget);
+    // The model would answer now; the run was already stopped.
+    if (!gate.isCompleted) gate.complete();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-leave-stay')));
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'Old');
+    expect(find.text('Mine'), findsOneWidget);
+  });
+
   testWidgets('P3-03 leaving with nothing unsaved does not ask', (
     tester,
   ) async {

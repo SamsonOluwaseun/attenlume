@@ -417,6 +417,10 @@ class _ConferenceWritingScreenState
   bool get _hasUnsavedEdits => _dirty || _unsaved.isNotEmpty;
 
   Future<void> _confirmLeave() async {
+    // Back stops writing in progress before asking, as leaving does: a draft
+    // finishing behind the dialog could otherwise replace the edits the user
+    // then chooses to keep (Codex review round 14).
+    if (_running && !_committing) _stop();
     final leave = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -439,7 +443,7 @@ class _ConferenceWritingScreenState
         ],
       ),
     );
-    if (leave != true || !mounted) return;
+    if (leave != true || !mounted || _saving || _committing) return;
     setState(() {
       _unsaved.clear();
       _dirty = false;
