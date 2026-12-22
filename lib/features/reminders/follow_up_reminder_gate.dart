@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/repositories/repository_providers.dart';
+import '../../domain/models/activity.dart';
 import '../../domain/services/crash_recovery_service.dart';
 import '../../domain/services/follow_up_reminder.dart';
 import '../capture/recording_providers.dart';
@@ -18,6 +19,10 @@ import 'follow_up_reminder_providers.dart';
 class FollowUpReminderGate extends ConsumerStatefulWidget {
   const FollowUpReminderGate({super.key, required this.child});
 
+  /// Window within which an identical notification tap (same activity and
+  /// conference payload) is ignored to prevent duplicate navigation at startup.
+  static const Duration duplicateTapWindow = Duration(seconds: 3);
+
   final Widget child;
 
   @override
@@ -28,6 +33,10 @@ class FollowUpReminderGate extends ConsumerStatefulWidget {
 class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
     with WidgetsBindingObserver {
   StreamSubscription<FollowUpNotificationTap>? _subscription;
+  final Map<FollowUpNotificationTap, DateTime> _recentHandledTaps =
+      <FollowUpNotificationTap, DateTime>{};
+  final Set<FollowUpNotificationTap> _pendingNavigationTaps =
+      <FollowUpNotificationTap>{};
 
   @override
   void initState() {
@@ -65,6 +74,18 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
 
   Future<void> _startup() async {
     if (!mounted) return;
+    FollowUpNotificationTap? initial;
+    try {
+      initial = await ref
+          .read(followUpReminderSchedulerProvider)
+          .takeInitialTap();
+    } on Object {
+      // Never block app launch if reading the launch notification fails.
+    }
+    if (!mounted) return;
+    if (initial != null) {
+      unawaited(_handleTap(initial));
+    }
     try {
       await ref
           .read(followUpReminderCoordinatorProvider)
@@ -72,29 +93,45 @@ class _FollowUpReminderGateState extends ConsumerState<FollowUpReminderGate>
     } on Object {
       // Never block app launch if notification rescheduling fails.
     }
-    if (!mounted) return;
-    final initial = await ref
-        .read(followUpReminderSchedulerProvider)
-        .takeInitialTap();
-    if (initial != null && mounted) {
-      await _handleTap(initial);
-    }
+  }
+
+  bool _isDuplicateTap(FollowUpNotificationTap tap, DateTime now) {
+    _recentHandledTaps.removeWhere((_, handledAt) {
+      final elapsed = now.difference(handledAt);
+      return elapsed.isNegative ||
+          elapsed >= FollowUpReminderGate.duplicateTapWindow;
+    });
+    return _recentHandledTaps.containsKey(tap);
   }
 
   Future<void> _handleTap(FollowUpNotificationTap tap) async {
-    await _recoveryDealtWith();
-    if (!mounted) return;
-    final activity = await ref
-        .read(activityRepositoryProvider)
-        .get(tap.activityId);
-    if (activity == null || !mounted) return;
+    final now = ref.read(followUpClockProvider)().toUtc();
+    if (_pendingNavigationTaps.contains(tap) || _isDuplicateTap(tap, now)) {
+      return;
+    }
+    _pendingNavigationTaps.add(tap);
+
+    Activity? activity;
+    try {
+      await _recoveryDealtWith();
+      if (!mounted) return;
+      activity = await ref.read(activityRepositoryProvider).get(tap.activityId);
+      if (activity == null || !mounted) return;
+    } on Object {
+      return;
+    } finally {
+      _pendingNavigationTaps.remove(tap);
+    }
+
     final navigator = ref.read(appNavigatorKeyProvider).currentState;
     if (navigator == null) return;
+    _recentHandledTaps[tap] = ref.read(followUpClockProvider)().toUtc();
+    final target = activity;
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => ConferenceHomeScreen(
-          conferenceId: activity.conferenceId,
-          initialActivityId: activity.id,
+          conferenceId: target.conferenceId,
+          initialActivityId: target.id,
         ),
       ),
     );

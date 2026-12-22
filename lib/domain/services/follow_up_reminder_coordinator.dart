@@ -52,7 +52,7 @@ class FollowUpReminderCoordinator {
   final int? maxScheduledReminders;
 
   Future<void> _pending = Future<void>.value();
-  final Set<String> _knownScheduledIds = <String>{};
+  final Map<String, bool> _knownScheduledIsPrivate = <String, bool>{};
   bool _hasReconciledOnce = false;
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
@@ -91,6 +91,7 @@ class FollowUpReminderCoordinator {
   Future<_ReconcileResult> _reconcile({
     String? targetActivityId,
     bool requestPermissionForTarget = false,
+    bool targetBecamePrivate = false,
     Set<String> forceRescheduleIds = const {},
     Set<String> excludeActivityIds = const {},
     Set<String> excludeConferenceIds = const {},
@@ -124,8 +125,14 @@ class FollowUpReminderCoordinator {
         // Leave elapsed-but-still-eligible reminders untouched: do not cancel
         // (may still be pending under inexactAllowWhileIdle or already shown
         // in the notification tray), do not reschedule, and do not count them
-        // against the future window cap.
-        elapsedEligibleIds.add(item.id);
+        // against the future window cap. If a known-scheduled public reminder
+        // turned private, omit it from elapsedEligibleIds so it is cancelled
+        // rather than left showing public details.
+        final turnedPrivate =
+            item.isPrivate && _knownScheduledIsPrivate[item.id] == false;
+        if (!turnedPrivate) {
+          elapsedEligibleIds.add(item.id);
+        }
         continue;
       }
       eligible.add(item);
@@ -153,7 +160,7 @@ class FollowUpReminderCoordinator {
     // reminders are left alone unless the user just edited that reminder.
     final shouldCancelAllOverflow = cancelAllOverflow || !_hasReconciledOnce;
     final idsToCancel = <String>{
-      for (final id in _knownScheduledIds)
+      for (final id in _knownScheduledIsPrivate.keys)
         if (!initialWindowIds.contains(id) && !elapsedEligibleIds.contains(id))
           id,
       if (shouldCancelAllOverflow)
@@ -166,7 +173,7 @@ class FollowUpReminderCoordinator {
     };
     for (final id in idsToCancel) {
       await scheduler.cancel(id);
-      _knownScheduledIds.remove(id);
+      _knownScheduledIsPrivate.remove(id);
     }
 
     var scheduledCount = 0;
@@ -184,7 +191,8 @@ class FollowUpReminderCoordinator {
           forceRescheduleAll ||
           isTarget ||
           forceRescheduleIds.contains(candidate.id) ||
-          !_knownScheduledIds.contains(candidate.id);
+          !_knownScheduledIsPrivate.containsKey(candidate.id) ||
+          _knownScheduledIsPrivate[candidate.id] != candidate.isPrivate;
       if (!needsSchedule) {
         filledSlots++;
         return;
@@ -194,7 +202,7 @@ class FollowUpReminderCoordinator {
       if (current == null ||
           excludeActivityIds.contains(current.id) ||
           excludeConferenceIds.contains(current.conferenceId)) {
-        _knownScheduledIds.remove(candidate.id);
+        _knownScheduledIsPrivate.remove(candidate.id);
         return;
       }
       final conference = await conferences.get(current.conferenceId);
@@ -204,14 +212,19 @@ class FollowUpReminderCoordinator {
           current.followUpDone ||
           !hasFollowUpAction(current) ||
           currentReminder == null) {
-        _knownScheduledIds.remove(candidate.id);
+        _knownScheduledIsPrivate.remove(candidate.id);
         return;
       }
       if (!currentReminder.toUtc().isAfter(clock().toUtc())) {
         if (isTarget && requestPermissionForTarget) {
           await scheduler.cancel(current.id);
-          _knownScheduledIds.remove(current.id);
+          _knownScheduledIsPrivate.remove(current.id);
           targetStatus = ReminderScheduleStatus.expired;
+        } else if (current.isPrivate &&
+            ((isTarget && targetBecamePrivate) ||
+                _knownScheduledIsPrivate[current.id] == false)) {
+          await scheduler.cancel(current.id);
+          _knownScheduledIsPrivate.remove(current.id);
         }
         return;
       }
@@ -224,11 +237,11 @@ class FollowUpReminderCoordinator {
         targetStatus = status;
       }
       if (status == ReminderScheduleStatus.scheduled) {
-        _knownScheduledIds.add(current.id);
+        _knownScheduledIsPrivate[current.id] = current.isPrivate;
         scheduledCount++;
         filledSlots++;
       } else {
-        _knownScheduledIds.remove(current.id);
+        _knownScheduledIsPrivate.remove(current.id);
         if (status == ReminderScheduleStatus.permissionDenied) {
           sawPermissionDenied = true;
           if (!forceRescheduleAll) {
@@ -325,13 +338,13 @@ class FollowUpReminderCoordinator {
     final activity = await activities.get(activityId);
     if (!utc.isAfter(clock().toUtc())) {
       await scheduler.cancel(activityId);
-      _knownScheduledIds.remove(activityId);
+      _knownScheduledIsPrivate.remove(activityId);
       await _reconcile();
       return ReminderScheduleStatus.expired;
     }
     if (activity == null) {
       await scheduler.cancel(activityId);
-      _knownScheduledIds.remove(activityId);
+      _knownScheduledIsPrivate.remove(activityId);
       await _reconcile();
       return ReminderScheduleStatus.unsupported;
     }
@@ -341,13 +354,13 @@ class FollowUpReminderCoordinator {
         activity.followUpDone ||
         !hasFollowUpAction(activity)) {
       await scheduler.cancel(activityId);
-      _knownScheduledIds.remove(activityId);
+      _knownScheduledIsPrivate.remove(activityId);
       await _reconcile();
       return ReminderScheduleStatus.savedWithoutAlert;
     }
     if (!_shouldSchedule(activity, conferenceArchived: false)) {
       await scheduler.cancel(activityId);
-      _knownScheduledIds.remove(activityId);
+      _knownScheduledIsPrivate.remove(activityId);
       await _reconcile();
       final savedReminder = activity.followUpReminderUtc;
       if (savedReminder != null &&
@@ -368,7 +381,7 @@ class FollowUpReminderCoordinator {
   Future<void> removeReminder(String activityId) => _synchronized(() async {
     await activities.setFollowUpReminder(activityId, null);
     await scheduler.cancel(activityId);
-    _knownScheduledIds.remove(activityId);
+    _knownScheduledIsPrivate.remove(activityId);
     await _reconcile();
   });
 
@@ -379,7 +392,7 @@ class FollowUpReminderCoordinator {
         await activities.markFollowUpDone(activityId, done: done);
         if (done) {
           await scheduler.cancel(activityId);
-          _knownScheduledIds.remove(activityId);
+          _knownScheduledIsPrivate.remove(activityId);
           await _reconcile();
           return;
         }
@@ -387,9 +400,14 @@ class FollowUpReminderCoordinator {
       });
 
   /// Syncs scheduling for an activity after it has been created or edited.
+  ///
+  /// Pass [previousIsPrivate] when known so that turning an activity private
+  /// cancels an elapsed notification even if this coordinator instance has not
+  /// yet scheduled it (for example after an app restart).
   Future<ReminderScheduleStatus?> syncActivityAfterEdit(
     Activity activity, {
     bool requestPermission = false,
+    bool? previousIsPrivate,
   }) => _synchronized(() async {
     final current = await activities.get(activity.id);
     if (current == null ||
@@ -397,7 +415,7 @@ class FollowUpReminderCoordinator {
         current.followUpDone ||
         !hasFollowUpAction(current)) {
       await scheduler.cancel(activity.id);
-      _knownScheduledIds.remove(activity.id);
+      _knownScheduledIsPrivate.remove(activity.id);
       await _reconcile();
       return null;
     }
@@ -406,26 +424,35 @@ class FollowUpReminderCoordinator {
     );
     if (!isFuture && requestPermission) {
       await scheduler.cancel(current.id);
-      _knownScheduledIds.remove(current.id);
+      _knownScheduledIsPrivate.remove(current.id);
       await _reconcile();
       return ReminderScheduleStatus.expired;
     }
     final conference = await conferences.get(current.conferenceId);
     if (conference == null || conference.isArchived) {
       await scheduler.cancel(current.id);
-      _knownScheduledIds.remove(current.id);
+      _knownScheduledIsPrivate.remove(current.id);
       await _reconcile();
       return requestPermission
           ? ReminderScheduleStatus.savedWithoutAlert
           : null;
     }
     if (!isFuture) {
+      final becamePrivate =
+          current.isPrivate &&
+          (previousIsPrivate == false ||
+              _knownScheduledIsPrivate[current.id] == false);
+      if (becamePrivate) {
+        await scheduler.cancel(current.id);
+        _knownScheduledIsPrivate.remove(current.id);
+      }
       await _reconcile();
       return null;
     }
     final result = await _reconcile(
       targetActivityId: current.id,
       requestPermissionForTarget: requestPermission,
+      targetBecamePrivate: current.isPrivate && previousIsPrivate == false,
     );
     if (result.targetStatus == ReminderScheduleStatus.queued &&
         !requestPermission) {
@@ -437,7 +464,7 @@ class FollowUpReminderCoordinator {
   /// Cancels the reminder for a deleted activity and replenishes the window.
   Future<void> onActivityDeleted(String activityId) => _synchronized(() async {
     await scheduler.cancel(activityId);
-    _knownScheduledIds.remove(activityId);
+    _knownScheduledIsPrivate.remove(activityId);
     await _reconcile(excludeActivityIds: {activityId});
   });
 
@@ -448,7 +475,7 @@ class FollowUpReminderCoordinator {
         final ids = activityIds.toSet();
         for (final id in ids) {
           await scheduler.cancel(id);
-          _knownScheduledIds.remove(id);
+          _knownScheduledIsPrivate.remove(id);
         }
         await _reconcile(excludeActivityIds: ids);
       });
@@ -462,7 +489,7 @@ class FollowUpReminderCoordinator {
         );
         for (final item in items) {
           await scheduler.cancel(item.id);
-          _knownScheduledIds.remove(item.id);
+          _knownScheduledIsPrivate.remove(item.id);
         }
         await _reconcile(excludeConferenceIds: {conferenceId});
       });

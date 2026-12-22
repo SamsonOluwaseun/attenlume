@@ -1152,4 +1152,123 @@ void main() {
     expect(scheduler.cancelled, contains(actB.id));
     expect(scheduler.activeScheduledIds, isEmpty);
   });
+
+  test('P3-05 FR-ACT-08 syncActivityAfterEdit cancels elapsed known-scheduled reminder when edited to private and leaves elapsed public untouched', () async {
+    final conf = await t.conference();
+    final actPrivate = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Public turning private',
+      contactName: 'Sam Sample',
+      followUpText: 'Send brochure',
+      isPrivate: false,
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    final actPublic = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Staying public',
+      contactName: 'Alex Example',
+      followUpText: 'Send slides',
+      isPrivate: false,
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    final actAlreadyPrivate = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Already private',
+      contactName: 'Jordan Private',
+      followUpText: 'Send notes',
+      isPrivate: true,
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {
+      actPrivate.id,
+      actPublic.id,
+      actAlreadyPrivate.id,
+    });
+
+    // Advance clock past reminder time so all three are elapsed.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.clearLog();
+
+    // Editing notes on a public activity leaves its elapsed notification alone.
+    await t.activities.update(
+      actPublic.id,
+      const ActivitiesCompanion(notesMd: Value('Updated notes')),
+    );
+    final updatedPublic = (await t.activities.get(actPublic.id))!;
+    final publicStatus = await coordinator.syncActivityAfterEdit(
+      updatedPublic,
+      requestPermission: false,
+    );
+    expect(publicStatus, isNull);
+    expect(scheduler.cancelled, isEmpty);
+    expect(scheduler.activeScheduledIds, {
+      actPrivate.id,
+      actPublic.id,
+      actAlreadyPrivate.id,
+    });
+
+    // Editing notes on an already-private activity leaves its elapsed notification alone.
+    await t.activities.update(
+      actAlreadyPrivate.id,
+      const ActivitiesCompanion(notesMd: Value('Private notes updated')),
+    );
+    final updatedAlreadyPrivate = (await t.activities.get(
+      actAlreadyPrivate.id,
+    ))!;
+    final alreadyPrivateStatus = await coordinator.syncActivityAfterEdit(
+      updatedAlreadyPrivate,
+      requestPermission: false,
+    );
+    expect(alreadyPrivateStatus, isNull);
+    expect(scheduler.cancelled, isEmpty);
+    expect(scheduler.activeScheduledIds, {
+      actPrivate.id,
+      actPublic.id,
+      actAlreadyPrivate.id,
+    });
+
+    // Making a public activity private cancels its elapsed notification.
+    await t.activities.update(
+      actPrivate.id,
+      const ActivitiesCompanion(isPrivate: Value(true)),
+    );
+    final updatedPrivate = (await t.activities.get(actPrivate.id))!;
+    final privateStatus = await coordinator.syncActivityAfterEdit(
+      updatedPrivate,
+      requestPermission: false,
+    );
+    expect(privateStatus, isNull);
+    expect(scheduler.cancelled, [actPrivate.id]);
+    expect(scheduler.activeScheduledIds, {actPublic.id, actAlreadyPrivate.id});
+
+    // Fresh coordinator after restart cancels an elapsed reminder when caller
+    // passes previousIsPrivate: false, and leaves already-private untouched.
+    final freshScheduler = FakeFollowUpReminderScheduler();
+    addTearDown(freshScheduler.dispose);
+    final freshCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: freshScheduler,
+      clock: t.clock.call,
+    );
+    await freshCoordinator.syncActivityAfterEdit(
+      updatedPrivate,
+      requestPermission: false,
+      previousIsPrivate: false,
+    );
+    expect(freshScheduler.cancelled, [actPrivate.id]);
+
+    freshScheduler.clearLog();
+    await freshCoordinator.syncActivityAfterEdit(
+      updatedAlreadyPrivate,
+      requestPermission: false,
+      previousIsPrivate: true,
+    );
+    expect(freshScheduler.cancelled, isEmpty);
+  });
 }

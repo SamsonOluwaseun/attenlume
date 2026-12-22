@@ -9,6 +9,7 @@ import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/conference.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/capture_settings.dart';
+import 'package:attenlume/domain/services/crash_recovery_service.dart';
 import 'package:attenlume/domain/services/device_timezone.dart';
 import 'package:attenlume/domain/services/follow_up_reminder.dart';
 import 'package:attenlume/domain/services/follow_up_reminder_scheduler.dart';
@@ -19,6 +20,7 @@ import 'package:attenlume/features/conferences/conference_home_screen.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_gate.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_picker.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_providers.dart';
+import 'package:attenlume/features/shortcuts/shortcut_providers.dart';
 import 'package:attenlume/platform/notifications/local_follow_up_reminder_scheduler.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -213,6 +215,77 @@ class _DoneAfterSetActivityRepository extends ActivityRepository {
     await super.setFollowUpReminder(id, reminderUtc);
     await super.markFollowUpDone(id, done: true);
   }
+}
+
+class _RecordingNavigatorObserver extends NavigatorObserver {
+  final pushedPageRoutes = <Route<dynamic>>[];
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    super.didPush(route, previousRoute);
+    if (previousRoute != null && route is MaterialPageRoute<dynamic>) {
+      pushedPageRoutes.add(route);
+    }
+  }
+}
+
+class _StartupTapFakeScheduler implements FollowUpReminderScheduler {
+  FollowUpNotificationTap? pendingInitialTap;
+  final events = <String>[];
+  Completer<void>? scheduleStarted;
+  Completer<void>? releaseSchedule;
+  final _taps = StreamController<FollowUpNotificationTap>.broadcast();
+
+  void emitLiveTap(
+    FollowUpNotificationTap tap, {
+    bool alsoUpdateInitialIntent = false,
+  }) {
+    if (alsoUpdateInitialIntent) {
+      pendingInitialTap = tap;
+    }
+    _taps.add(tap);
+  }
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Stream<FollowUpNotificationTap> get taps => _taps.stream;
+
+  @override
+  Future<FollowUpNotificationTap?> takeInitialTap() async {
+    events.add('takeInitialTap');
+    final tap = pendingInitialTap;
+    pendingInitialTap = null;
+    return tap;
+  }
+
+  @override
+  Future<bool?> hasPermission() async => true;
+
+  @override
+  Future<ReminderScheduleStatus> schedule(
+    Activity activity, {
+    bool requestPermission = false,
+  }) async {
+    events.add('schedule:${activity.id}');
+    final started = scheduleStarted;
+    if (started != null && !started.isCompleted) {
+      started.complete();
+    }
+    final release = releaseSchedule;
+    if (release != null) {
+      await release.future;
+    }
+    return ReminderScheduleStatus.scheduled;
+  }
+
+  @override
+  Future<void> cancel(String activityId) async {
+    events.add('cancel:$activityId');
+  }
+
+  Future<void> dispose() => _taps.close();
 }
 
 void main() {
@@ -2058,6 +2131,270 @@ void main() {
       final created = all.singleWhere((a) => a.title == 'Queued chat');
       expect(created.followUpReminderUtc, DateTime.utc(2026, 11, 7, 9, 0));
       expect(scheduler.scheduled.map((a) => a.id), [earlier.id]);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen cancels elapsed reminder when activity is marked private',
+    (tester) async {
+      final conf = await t.conference();
+      final elapsedClock = DateTime.utc(2026, 11, 4, 10, 6);
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Elapsed public chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Share contract terms',
+        isPrivate: false,
+        followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+      );
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => elapsedClock),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => ElevatedButton(
+                  key: const Key('open-elapsed-privacy-editor'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<Activity>(
+                        builder: (_) =>
+                            ActivityEditorScreen(activityId: act.id),
+                      ),
+                    );
+                  },
+                  child: const Text('Edit'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-elapsed-privacy-editor')));
+      await tester.pumpAndSettle();
+      final privacySwitch = find.byKey(const Key('activity-privacy-switch'));
+      await tester.ensureVisible(privacySwitch);
+      await tester.tap(privacySwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final stored = (await t.activities.get(act.id))!;
+      expect(stored.isPrivate, isTrue);
+      expect(scheduler.cancelled, contains(act.id));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 FollowUpReminderGate consumes initial tap before reconciliation and does not navigate twice on startup live tap',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Startup tap chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Follow up',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      final tap = FollowUpNotificationTap(
+        conferenceId: conf.id,
+        activityId: act.id,
+      );
+
+      final startupScheduler = _StartupTapFakeScheduler()
+        ..scheduleStarted = Completer<void>()
+        ..releaseSchedule = Completer<void>();
+      addTearDown(startupScheduler.dispose);
+      final navKey = GlobalKey<NavigatorState>();
+      final observer = _RecordingNavigatorObserver();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            appNavigatorKeyProvider.overrideWithValue(navKey),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async => RecoveryReport.empty,
+            ),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(
+              startupScheduler,
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navKey,
+            navigatorObservers: [observer],
+            builder: (_, child) =>
+                FollowUpReminderGate(child: child ?? const SizedBox.shrink()),
+            home: const Scaffold(body: Text('Home')),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await startupScheduler.scheduleStarted!.future;
+
+      final takeIdx = startupScheduler.events.indexOf('takeInitialTap');
+      final scheduleIdx = startupScheduler.events.indexOf('schedule:${act.id}');
+      expect(takeIdx, greaterThanOrEqualTo(0));
+      expect(scheduleIdx, greaterThan(takeIdx));
+
+      // Simulate a tap delivered while startup reconciliation is paused, where
+      // MainActivity.onNewIntent also updates the activity intent.
+      startupScheduler.emitLiveTap(tap, alsoUpdateInitialIntent: true);
+      await tester.pump();
+
+      startupScheduler.releaseSchedule!.complete();
+      await tester.pumpAndSettle();
+
+      expect(observer.pushedPageRoutes, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 FollowUpReminderGate deduplicates identical initial and live tap within window and allows later or different taps',
+    (tester) async {
+      final conf = await t.conference();
+      final act1 = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'First chat',
+        followUpText: 'Follow up 1',
+      );
+      final act2 = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Second chat',
+        followUpText: 'Follow up 2',
+      );
+      final tap1 = FollowUpNotificationTap(
+        conferenceId: conf.id,
+        activityId: act1.id,
+      );
+      final tap2 = FollowUpNotificationTap(
+        conferenceId: conf.id,
+        activityId: act2.id,
+      );
+
+      var nowUtc = fixedNow;
+      final startupScheduler = _StartupTapFakeScheduler()
+        ..pendingInitialTap = tap1;
+      addTearDown(startupScheduler.dispose);
+      final navKey = GlobalKey<NavigatorState>();
+      final observer = _RecordingNavigatorObserver();
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            appNavigatorKeyProvider.overrideWithValue(navKey),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async => RecoveryReport.empty,
+            ),
+            followUpClockProvider.overrideWithValue(() => nowUtc),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(
+              startupScheduler,
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navKey,
+            navigatorObservers: [observer],
+            builder: (_, child) =>
+                FollowUpReminderGate(child: child ?? const SizedBox.shrink()),
+            home: const Scaffold(body: Text('Home')),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(1));
+
+      // Identical live tap inside the duplicate window is ignored.
+      startupScheduler.emitLiveTap(tap1);
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(1));
+
+      // A tap for a different activity navigates immediately.
+      startupScheduler.emitLiveTap(tap2);
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(2));
+
+      // Interleaved duplicate tap for tap1 inside the window is still ignored.
+      startupScheduler.emitLiveTap(tap1);
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(2));
+
+      // After the window expires, tapping tap1 again navigates.
+      nowUtc = nowUtc.add(const Duration(seconds: 5));
+      startupScheduler.emitLiveTap(tap1);
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, hasLength(3));
     },
   );
 }

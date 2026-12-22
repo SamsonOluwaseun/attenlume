@@ -321,8 +321,11 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
       final writeReminderFields = _reminderEdited || followUp.isEmpty;
 
       Activity saved;
+      bool? previousIsPrivate;
       if (_isEditing) {
         final existing = _existingActivity!;
+        previousIsPrivate =
+            (await actRepo.get(existing.id))?.isPrivate ?? existing.isPrivate;
         var updatedTitle = rawTitle;
         if (updatedTitle.isEmpty) {
           updatedTitle = existing.title;
@@ -383,6 +386,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
         scheduleStatus = await coordinator.syncActivityAfterEdit(
           saved,
           requestPermission: _reminderEdited,
+          previousIsPrivate: previousIsPrivate,
         );
       } on Object {
         // Never fail saving the activity if notification scheduling fails.
