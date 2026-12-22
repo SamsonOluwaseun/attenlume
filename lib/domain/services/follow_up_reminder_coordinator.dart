@@ -229,6 +229,16 @@ class FollowUpReminderCoordinator {
         return;
       }
 
+      // A public alert already delivered stays in the tray when a future
+      // replacement is scheduled, so a public-to-private change clears it
+      // first (Codex review round 14).
+      if (current.isPrivate &&
+          ((isTarget && targetBecamePrivate) ||
+              _knownScheduledIsPrivate[current.id] == false)) {
+        await scheduler.cancel(current.id);
+        _knownScheduledIsPrivate.remove(current.id);
+      }
+
       final status = await scheduler.schedule(
         current,
         requestPermission: isTarget && requestPermissionForTarget,

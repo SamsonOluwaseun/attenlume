@@ -1271,4 +1271,41 @@ void main() {
     );
     expect(freshScheduler.cancelled, isEmpty);
   });
+
+  test('P3-05 FR-ACT-08 making a delivered public reminder private while '
+      'moving it to the future clears the old alert before rescheduling '
+      '(Codex review round 14)', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Public then private',
+      contactName: 'Sam Sample',
+      followUpText: 'Send brochure',
+      isPrivate: false,
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    await coordinator.rescheduleAllPending();
+    // The public alert has fired.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.clearLog();
+
+    await t.activities.update(
+      act.id,
+      ActivitiesCompanion(
+        isPrivate: const Value(true),
+        followUpReminderUtc: Value(DateTime.utc(2026, 11, 5, 9)),
+      ),
+    );
+    final updated = (await t.activities.get(act.id))!;
+    await coordinator.syncActivityAfterEdit(
+      updated,
+      requestPermission: false,
+      previousIsPrivate: false,
+    );
+    final cancelAt = scheduler.events.indexOf('cancel:${act.id}');
+    final scheduleAt = scheduler.events.indexOf('schedule:${act.id}');
+    expect(cancelAt, isNonNegative);
+    expect(scheduleAt, greaterThan(cancelAt));
+  });
 }
