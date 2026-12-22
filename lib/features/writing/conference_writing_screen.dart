@@ -168,6 +168,9 @@ class _ConferenceWritingScreenState
       _draft = null;
       _error = null;
       _text.text = '';
+      // Clearing an already empty field fires no listener; nothing shown
+      // now is an edit (Codex review round 23).
+      _dirty = false;
     });
     unawaited(_loadDraft());
   }

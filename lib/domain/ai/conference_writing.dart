@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -303,20 +304,34 @@ String writingPrompt(WritingContext context, List<String> lines) {
   // Each removal subtracts the item's cached cost from a running total, so
   // a large conference is not recounted note by note (Codex review).
   var running = total();
-  while (running > budget) {
-    _Block? most;
-    for (final b in blocks) {
-      // A session without summary text keeps its last point: removing it
-      // would leave a bare title, and whole sessions are left out later
-      // instead (Codex review round 16).
-      final keep = b.summary.isEmpty ? 1 : 0;
-      if (b.items.length > keep &&
-          (most == null || b.items.length > most.items.length)) {
-        most = b;
-      }
+  // The next point goes from the session with the most left (the earliest
+  // on a tie). Sessions are bucketed by how many they have left, so each
+  // removal is found without scanning the conference (Codex review round
+  // 23). A session without summary text keeps its last point: removing it
+  // would leave a bare title, and whole sessions are left out later
+  // instead (round 16).
+  int keepOf(_Block b) => b.summary.isEmpty ? 1 : 0;
+  final buckets = <int, SplayTreeSet<int>>{};
+  var most = 0;
+  for (final (i, b) in blocks.indexed) {
+    if (b.items.length > keepOf(b)) {
+      (buckets[b.items.length] ??= SplayTreeSet<int>()).add(i);
+      if (b.items.length > most) most = b.items.length;
     }
-    if (most == null) break;
-    running -= most.removeLastItem();
+  }
+  while (running > budget && most > 0) {
+    final bucket = buckets[most];
+    if (bucket == null || bucket.isEmpty) {
+      most--;
+      continue;
+    }
+    final i = bucket.first;
+    bucket.remove(i);
+    final b = blocks[i];
+    running -= b.removeLastItem();
+    if (b.items.length > keepOf(b)) {
+      (buckets[b.items.length] ??= SplayTreeSet<int>()).add(i);
+    }
   }
   for (final cap in const [400, 200, 100]) {
     if (total() <= budget) break;
