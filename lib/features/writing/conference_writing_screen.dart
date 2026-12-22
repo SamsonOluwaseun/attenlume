@@ -574,11 +574,16 @@ class _ConferenceWritingScreenState
           ),
         ),
       ),
-      if (_draft != null)
+      if (_draft != null || _unsaved.containsKey(_kind))
         Padding(
           padding: const EdgeInsets.only(top: TokenSpace.space1),
           child: Text(
-            'Writing again replaces this draft, including your changes.',
+            _draft != null
+                ? 'Writing again replaces this draft, including your changes.'
+                // Cached edits to a draft that has gone are discarded by a
+                // new draft too (Codex review round 18).
+                : 'Writing replaces your unsaved changes to the old draft.',
+            key: const Key('writing-replace-warning'),
             style: theme.textTheme.bodySmall,
           ),
         ),

@@ -232,9 +232,10 @@ String writingSourcesFingerprint(
   final parts = [
     'CONTEXT|${context.conferenceName}|${context.role ?? ''}|'
         '${context.goals.join('|')}',
-    for (final s in [
-      ...sources,
-    ]..sort((a, b) => a.activityId.compareTo(b.activityId)))
+    // In the order given (conference order): it sets the session codes and
+    // which sessions are left out, so a reorder makes the draft stale
+    // (Codex review round 18).
+    for (final s in sources)
       '${s.activityId}|${s.title}|${s.summary.createdAt.toIso8601String()}|'
           '${s.summary.materialFingerprint}',
   ];

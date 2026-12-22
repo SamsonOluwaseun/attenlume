@@ -594,6 +594,11 @@ void main() {
     await tester.tap(find.byKey(const Key('writing-kind-briefing')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('writing-draft-gone')), findsOneWidget);
+    // Writing a new draft would discard them: the screen says so (round 18).
+    expect(
+      find.text('Writing replaces your unsaved changes to the old draft.'),
+      findsOneWidget,
+    );
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Leave without saving?'), findsOneWidget);

@@ -381,11 +381,13 @@ void main() {
     });
 
     test('P3-03 the sources fingerprint changes when a summary is '
-        'rewritten or added, not when the order changes', () {
+        'rewritten, added or reordered', () {
       final a = source('a');
       final b = source('b');
       final base = writingSourcesFingerprint([a, b], context: context);
-      expect(writingSourcesFingerprint([b, a], context: context), base);
+      // Order matters: it sets the session codes (Codex review round 18).
+      expect(writingSourcesFingerprint([b, a], context: context), isNot(base));
+      expect(writingSourcesFingerprint([a, b], context: context), base);
       expect(
         writingSourcesFingerprint([
           a,
