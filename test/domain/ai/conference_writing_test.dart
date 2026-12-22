@@ -50,6 +50,13 @@ const context = WritingContext(
   goals: ['Find data mesh case studies', 'Meet two partners'],
 );
 
+/// A tokenizer stand-in: a token per CJK character, four other
+/// characters a token.
+int cjkTokens(String text) {
+  final cjk = text.runes.where((r) => r >= 0x3000 && r <= 0x9fff).length;
+  return cjk + ((text.length - cjk) / 4).ceil();
+}
+
 void main() {
   group('P3-03 fitWritingSources', () {
     test('P3-03 everything is kept when it fits, in conference order, '
@@ -561,6 +568,33 @@ void main() {
       );
       final request = engine.requests.single;
       expect(draft.sessionIds, isNotEmpty);
+      expect(
+        engine.tokens(request.system) +
+            engine.tokens(request.prompt) +
+            request.maxOutputTokens,
+        lessThanOrEqualTo(2048),
+      );
+    });
+
+    test('P3-03 dense goals are trimmed by their measured cost, so a '
+        'session still fits (Codex review round 27)', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 2048,
+      )..tokens = cjkTokens;
+      final draft = await ConferenceWriter(engine: engine).write(
+        WritingKind.linkedin,
+        conferenceId: 'conf-1',
+        context: WritingContext(
+          conferenceName: 'Expo',
+          goals: [for (var i = 0; i < 40; i++) '目標$i${'字' * 60}'],
+        ),
+        sources: [source('a', summary: summaryOf('a', text: '字' * 100))],
+      );
+      final request = engine.requests.single;
+      expect(draft.sessionIds, ['a']);
+      expect(request.prompt, contains('目標0'));
+      expect(request.prompt, isNot(contains('目標39')));
       expect(
         engine.tokens(request.system) +
             engine.tokens(request.prompt) +

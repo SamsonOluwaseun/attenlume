@@ -61,10 +61,20 @@ class ConferenceWriter {
     final system = writingSystemPrompt(kind, words);
     // The conference details are bounded first, so long goals cannot leave
     // the session notes no room (Codex review round 25).
-    final bounded = fitWritingContext(
-      context,
-      (engine.contextTokens * 0.2).floor(),
-    );
+    // Measured with the tokenizer too: dense goals (Chinese, Japanese) cost
+    // more than the estimate, so their share is shrunk in proportion until
+    // they fit it (Codex review round 27).
+    final share = (engine.contextTokens * 0.2).floor();
+    var allowance = share;
+    var bounded = fitWritingContext(context, allowance);
+    for (var attempt = 0; attempt < 4 && bounded.goals.isNotEmpty; attempt++) {
+      final real = await _countOne(writingPrompt(bounded, const []));
+      _checkCancelled();
+      if (real == null || real <= share) break;
+      final estimated = estimateTokens(writingPrompt(bounded, const []));
+      allowance = (estimated * share / real * 0.9).floor();
+      bounded = fitWritingContext(context, allowance);
+    }
     var budget =
         engine.contextTokens -
         estimateTokens(system) -
@@ -136,6 +146,17 @@ class ConferenceWriter {
       sessionIds: fitted.sessionIds,
       sessionsLeftOut: fitted.leftOut,
     );
+  }
+
+  /// [text] counted with the model's tokenizer, or null if counting fails.
+  Future<int?> _countOne(String text) async {
+    try {
+      return await engine.countTokens(text);
+    } on TextGenerationCancelledException {
+      rethrow;
+    } on Object {
+      return null;
+    }
   }
 
   /// [system] and [prompt] counted with the model's tokenizer, or null if
