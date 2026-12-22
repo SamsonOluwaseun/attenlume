@@ -343,9 +343,42 @@ String writingPrompt(WritingContext context, List<String> lines) {
       blocks.removeWhere((b) => b.tokens > budget);
     }
   }
-  while (total() > budget && blocks.length > 1) {
-    blocks.removeAt(blocks.length ~/ 2);
-    leftOut++;
+  // Sessions go from the middle outwards; the kept opening and close are
+  // chosen in one pass against a running total, not recounted per removal
+  // (Codex review round 22).
+  running = total();
+  if (running > budget && blocks.length > 1) {
+    final keep = List<bool>.filled(blocks.length, true);
+    // What is left is always a prefix [0, a) and a suffix [b, n) around a
+    // growing gap; removing the middle of what is left takes the element
+    // on one edge of the gap.
+    final n = blocks.length;
+    var a = n;
+    var b = n;
+    while (running > budget && a + (n - b) > 1) {
+      final mid = (a + (n - b)) ~/ 2;
+      final i = mid < a ? mid : b + (mid - a);
+      if (a == n) {
+        // The first removal opens the gap.
+        a = i;
+        b = i + 1;
+      } else if (i == a - 1) {
+        a = i;
+      } else {
+        assert(i == b, 'the gap must stay contiguous');
+        b = i + 1;
+      }
+      keep[i] = false;
+      running -= blocks[i].tokens;
+      leftOut++;
+    }
+    final kept = [
+      for (var i = 0; i < blocks.length; i++)
+        if (keep[i]) blocks[i],
+    ];
+    blocks
+      ..clear()
+      ..addAll(kept);
   }
   // One session still too big (a very long title, or a tiny context): cut
   // its title first, then its summary, until it fits. A session reduced to

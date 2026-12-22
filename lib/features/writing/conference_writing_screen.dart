@@ -153,6 +153,10 @@ class _ConferenceWritingScreenState
       _text.text = unreadable || draft == null
           ? ''
           : _unsaved.remove(kind) ?? draft.text;
+      // Restoring text equal to what the field already held (a cleared
+      // draft comes back as '') fires no listener, so dirtiness is set here
+      // (Codex review round 22).
+      _dirty = draft != null && !unreadable && _text.text != draft.text;
     });
   }
 

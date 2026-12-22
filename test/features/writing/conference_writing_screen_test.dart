@@ -613,6 +613,28 @@ void main() {
     expect(find.text('Mine'), findsOneWidget);
   });
 
+  testWidgets('P3-03 a cleared draft stays unsaved across switching, and '
+      'leaving still asks (Codex review round 22)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      pushed: true,
+    );
+    await tester.enterText(find.byKey(const Key('writing-text')), '');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsOneWidget);
+  });
+
   testWidgets('P3-03 quick switching keeps unsaved edits: only the newest '
       'draft lookup fills the editor (Codex review round 3)', (tester) async {
     store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
