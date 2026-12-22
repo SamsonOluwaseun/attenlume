@@ -151,6 +151,22 @@ void main() {
       expect(fitted.sessionIds.length + fitted.leftOut, 3);
     });
 
+    test('P3-03 a session too big on its own does not push out sessions '
+        'that fit (Codex review round 17)', () {
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          title: 'An enormous session title ' * 40,
+          summary: summaryOf('a', text: '', points: 1),
+        ),
+        source('b', summary: summaryOf('b', text: 'Real content.')),
+        source('c', summary: summaryOf('c', text: 'More content.')),
+      ], 60);
+      expect(fitted.sessionIds, containsAll(['b', 'c']));
+      expect(fitted.sessionIds, isNot(contains('a')));
+      expect(fitted.leftOut, 1);
+    });
+
     test('P3-03 a session cut down to its title alone is not written from '
         '(Codex review round 8)', () {
       final fitted = fitWritingSources([

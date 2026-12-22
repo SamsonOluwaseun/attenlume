@@ -333,6 +333,15 @@ String writingPrompt(WritingContext context, List<String> lines) {
   if (blocks.isEmpty) {
     return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut);
   }
+  // A session too big to fit on its own goes first, so it cannot push out
+  // sessions that would fit (Codex review round 17). One always stays.
+  if (total() > budget) {
+    final fitting = blocks.where((b) => b.tokens <= budget).length;
+    if (fitting > 0) {
+      leftOut += blocks.length - fitting;
+      blocks.removeWhere((b) => b.tokens > budget);
+    }
+  }
   while (total() > budget && blocks.length > 1) {
     blocks.removeAt(blocks.length ~/ 2);
     leftOut++;

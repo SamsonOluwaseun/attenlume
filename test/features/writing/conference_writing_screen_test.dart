@@ -577,6 +577,37 @@ void main() {
     expect(find.byType(ConferenceWritingScreen), findsNothing);
   });
 
+  testWidgets('P3-03 unsaved edits are kept when the saved draft has gone, '
+      'and leaving still asks (Codex review round 17)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      pushed: true,
+    );
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    store.drafts.remove(WritingKind.briefing);
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-draft-gone')), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-leave-stay')));
+    await tester.pumpAndSettle();
+    // The draft comes back: so do the edits.
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    expect(find.text('Mine'), findsOneWidget);
+  });
+
   testWidgets('P3-03 quick switching keeps unsaved edits: only the newest '
       'draft lookup fills the editor (Codex review round 3)', (tester) async {
     store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');

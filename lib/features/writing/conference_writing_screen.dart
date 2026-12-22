@@ -147,9 +147,12 @@ class _ConferenceWritingScreenState
       _draft = draft;
       _draftUnreadable = unreadable;
       // Edits made before switching away come back, still unsaved. If the
-      // saved draft cannot be read they stay cached, not dropped, until a
-      // later load succeeds or a new draft is written.
-      _text.text = unreadable ? '' : _unsaved.remove(kind) ?? draft?.text ?? '';
+      // saved draft cannot be read, or is gone, they stay cached, not
+      // dropped, until it loads again or a new draft is written; leaving
+      // still asks first (Codex review round 17).
+      _text.text = unreadable || draft == null
+          ? ''
+          : _unsaved.remove(kind) ?? draft.text;
     });
   }
 
@@ -512,6 +515,20 @@ class _ConferenceWritingScreenState
     // A saved draft that cannot be read is reported whether or not writing
     // is available (Codex review round 11).
     final unreadable = [
+      if (!_draftUnreadable &&
+          !_draftLoading &&
+          _draft == null &&
+          _unsaved.containsKey(_kind))
+        Padding(
+          padding: const EdgeInsets.only(bottom: TokenSpace.space2),
+          child: Text(
+            'The saved draft is no longer there. Your unsaved changes to it '
+            'are kept and come back if it returns. Leaving asks before '
+            'discarding them.',
+            key: const Key('writing-draft-gone'),
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
       if (_draftUnreadable)
         Padding(
           padding: const EdgeInsets.only(bottom: TokenSpace.space2),
