@@ -163,6 +163,37 @@ void main() {
       );
     });
 
+    test('P3-03 keeps a reader call to action; a boilerplate-only answer '
+        'becomes empty (Codex review round 6)', () {
+      const kept =
+          'Smaller teams win.\n\nLet me know what your team is doing about '
+          'this.';
+      expect(cleanWritingAnswer(kept), kept);
+      expect(cleanWritingAnswer("Okay, here's a draft:"), isEmpty);
+      expect(
+        cleanWritingAnswer('Let me know if you would like any changes.'),
+        isEmpty,
+      );
+    });
+
+    test('P3-03 a boilerplate-only answer keeps the old draft: the writer '
+        'refuses it (Codex review round 6)', () async {
+      final writer = ConferenceWriter(
+        engine: FakeTextGenerationEngine(
+          respond: (_) => "Sure, here's the post:",
+        ),
+      );
+      await expectLater(
+        writer.write(
+          WritingKind.linkedin,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [source('a')],
+        ),
+        throwsA(isA<EmptyWritingException>()),
+      );
+    });
+
     test('P3-03 leaves real writing alone', () {
       const draft =
           '# Briefing\n\nHere is what we learned:\n- One\n- Two\n\n'

@@ -386,7 +386,7 @@ final _opening = RegExp(
 /// "Would you like me to refine this?"). A closing question to readers,
 /// such as "Would you like to see this in your industry?", stays.
 final _closing = RegExp(
-  r"^\s*(let me know\b|i hope this (helps|works|is)\b|feel free to (ask|let|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
+  r"^\s*(let me know if (you('d| would) like|you want|i should|there'?s anything|anything)\b|i hope this (helps|works|is)\b|feel free to (ask|let|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
   caseSensitive: false,
 );
 final _placeholder = RegExp(
@@ -411,11 +411,13 @@ String cleanWritingAnswer(String answer) {
   }
 
   trimEnds();
-  if (lines.length > 1 && _opening.hasMatch(lines.first)) {
+  // Even a lone opening or closing line goes: an answer that is nothing but
+  // boilerplate becomes empty, and the writer keeps the old draft.
+  if (lines.isNotEmpty && _opening.hasMatch(lines.first)) {
     lines.removeAt(0);
     trimEnds();
   }
-  while (lines.length > 1 &&
+  while (lines.isNotEmpty &&
       (_closing.hasMatch(lines.last) || _placeholder.hasMatch(lines.last))) {
     lines.removeLast();
     trimEnds();
