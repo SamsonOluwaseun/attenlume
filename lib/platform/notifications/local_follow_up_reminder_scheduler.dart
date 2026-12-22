@@ -122,6 +122,16 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<bool?> hasPermission() async {
+    final override = _permissionCheck;
+    if (override != null) {
+      await initialize();
+      if (!_initialized) return null;
+      try {
+        return await override(requestPermission: false);
+      } on Object {
+        return null;
+      }
+    }
     if (!Platform.isAndroid && !Platform.isIOS) return null;
     await initialize();
     if (!_initialized) return null;

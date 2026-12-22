@@ -12,6 +12,7 @@ import 'package:attenlume/features/activities/activity_editor_screen.dart';
 import 'package:attenlume/features/capture/recording_providers.dart';
 import 'package:attenlume/features/conferences/activity_detail_sheet.dart';
 import 'package:attenlume/features/conferences/conference_home_screen.dart';
+import 'package:attenlume/features/reminders/follow_up_reminder_gate.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_picker.dart';
 import 'package:attenlume/features/reminders/follow_up_reminder_providers.dart';
 import 'package:flutter/material.dart';
@@ -51,6 +52,60 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
   @override
   Future<void> cancel(String activityId) async {
     cancelled.add(activityId);
+  }
+
+  Future<void> dispose() => _taps.close();
+}
+
+class _ResumeFakeScheduler implements FollowUpReminderScheduler {
+  bool? permission = false;
+  int hasPermissionCalls = 0;
+  final requestPermissionFlags = <bool>[];
+  final activeScheduledIds = <String>{};
+  Completer<void>? scheduleStarted;
+  Completer<void>? releaseSchedule;
+  final _taps = StreamController<FollowUpNotificationTap>.broadcast();
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Stream<FollowUpNotificationTap> get taps => _taps.stream;
+
+  @override
+  Future<FollowUpNotificationTap?> takeInitialTap() async => null;
+
+  @override
+  Future<bool?> hasPermission() async {
+    hasPermissionCalls++;
+    return permission;
+  }
+
+  @override
+  Future<ReminderScheduleStatus> schedule(
+    Activity activity, {
+    bool requestPermission = false,
+  }) async {
+    requestPermissionFlags.add(requestPermission);
+    final started = scheduleStarted;
+    if (started != null && !started.isCompleted) {
+      started.complete();
+    }
+    final release = releaseSchedule;
+    if (release != null) {
+      await release.future;
+    }
+    if (permission != true) {
+      activeScheduledIds.remove(activity.id);
+      return ReminderScheduleStatus.permissionDenied;
+    }
+    activeScheduledIds.add(activity.id);
+    return ReminderScheduleStatus.scheduled;
+  }
+
+  @override
+  Future<void> cancel(String activityId) async {
+    activeScheduledIds.remove(activityId);
   }
 
   Future<void> dispose() => _taps.close();
@@ -559,6 +614,153 @@ void main() {
       expect(message, contains('already passed'));
       expect(message, contains('Choose a future time'));
       expect(message, isNot(contains('\u2014')));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 FollowUpReminderGate reschedules pending reminders on resume once permission is granted without prompting',
+    (tester) async {
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+
+      final gateScheduler = _ResumeFakeScheduler()..permission = false;
+      addTearDown(gateScheduler.dispose);
+
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Coffee chat',
+        contactName: 'Sam Sample',
+        followUpText: 'Send notes',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpReminderSchedulerProvider.overrideWithValue(gateScheduler),
+          ],
+          child: const MaterialApp(
+            home: FollowUpReminderGate(child: SizedBox.shrink()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Startup ran once without prompting; denied permission left nothing scheduled.
+      expect(gateScheduler.requestPermissionFlags, [false]);
+      expect(gateScheduler.activeScheduledIds, isEmpty);
+      expect(gateScheduler.hasPermissionCalls, 0);
+
+      // Resuming while still denied checks permission without prompting or rescheduling.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(gateScheduler.hasPermissionCalls, 1);
+      expect(gateScheduler.activeScheduledIds, isEmpty);
+      expect(gateScheduler.requestPermissionFlags, [false]);
+
+      // Flipping permission to granted and resuming reschedules without prompting.
+      gateScheduler.permission = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(gateScheduler.hasPermissionCalls, 2);
+      expect(gateScheduler.activeScheduledIds, {act.id});
+      expect(gateScheduler.requestPermissionFlags, everyElement(isFalse));
+      expect(gateScheduler.requestPermissionFlags, hasLength(2));
+
+      // Resuming goes through the coordinator's lock, so a concurrent markDone
+      // runs after the in-flight reschedule and cancels the reminder cleanly.
+      final started = Completer<void>();
+      final release = Completer<void>();
+      gateScheduler
+        ..scheduleStarted = started
+        ..releaseSchedule = release;
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(FollowUpReminderGate)),
+      );
+      final coordinator = container.read(followUpReminderCoordinatorProvider);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await started.future;
+
+      final markDoneFuture = coordinator.markDone(act.id);
+      release.complete();
+      await markDoneFuture;
+      await tester.pumpAndSettle();
+
+      expect(gateScheduler.activeScheduledIds, isEmpty);
+      expect(gateScheduler.requestPermissionFlags, everyElement(isFalse));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 custom reminder picker clamps initial date for reminder ten years ahead',
+    (tester) async {
+      final nowUtc = DateTime.utc(2026, 11, 4, 10, 0);
+      final farFutureReminderUtc = DateTime.utc(2036, 11, 4, 14, 30);
+      DateTime? picked;
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-picker-far-future'),
+                onPressed: () async {
+                  picked = await showFollowUpReminderPicker(
+                    context,
+                    nowUtc: nowUtc,
+                    timezone: 'Europe/London',
+                    currentReminderUtc: farFutureReminderUtc,
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-picker-far-future')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-custom')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      final calendar = tester.widget<CalendarDatePicker>(
+        find.byType(CalendarDatePicker),
+      );
+      expect(calendar.firstDate, DateTime(2026, 11, 4));
+      expect(calendar.lastDate, DateTime(2031, 11, 4));
+      expect(calendar.initialDate, DateTime(2031, 11, 4));
+
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      expect(picked, DateTime.utc(2031, 11, 4, 14, 30));
     },
   );
 }

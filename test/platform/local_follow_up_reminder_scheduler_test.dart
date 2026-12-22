@@ -215,4 +215,28 @@ void main() {
     expect(plugin.cancelledIds, [followUpNotificationId('act-4')]);
     expect(plugin.scheduledCalls, isEmpty);
   });
+
+  test(
+    'P3-05 FR-ACT-08 hasPermission checks permission without requesting it',
+    () async {
+      final plugin = _FakeNotificationsPlugin();
+      var permitted = false;
+      final requestFlags = <bool>[];
+      final scheduler = LocalFollowUpReminderScheduler(
+        plugin: plugin,
+        timezoneService: const _FixedTimezoneService(),
+        permissionCheck: ({required requestPermission}) async {
+          requestFlags.add(requestPermission);
+          return permitted;
+        },
+        clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+      );
+      addTearDown(scheduler.dispose);
+
+      expect(await scheduler.hasPermission(), isFalse);
+      permitted = true;
+      expect(await scheduler.hasPermission(), isTrue);
+      expect(requestFlags, [false, false]);
+    },
+  );
 }

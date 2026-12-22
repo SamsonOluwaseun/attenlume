@@ -46,15 +46,20 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
     final localBase = utcToLocalDateTime(baseUtc, timezone: timezone);
     final today = utcToLocalDateTime(nowUtc, timezone: timezone);
     final firstDate = DateTime(today.year, today.month, today.day);
+    final lastDate = DateTime(today.year + 5, today.month, today.day);
     final initialDate = DateTime(
       localBase.year,
       localBase.month,
       localBase.day,
     );
-    final safeInitialDate = initialDate.isBefore(firstDate)
-        ? firstDate
-        : initialDate;
-    final lastDate = DateTime(today.year + 5, today.month, today.day);
+    final DateTime safeInitialDate;
+    if (initialDate.isBefore(firstDate)) {
+      safeInitialDate = firstDate;
+    } else if (initialDate.isAfter(lastDate)) {
+      safeInitialDate = lastDate;
+    } else {
+      safeInitialDate = initialDate;
+    }
 
     final pickedDate = await showDatePicker(
       context: context,
