@@ -33,7 +33,15 @@ class _ConferenceWritingScreenState
       'recording keeps the processor.';
 
   bool _loading = true;
+  bool _loadFailed = false;
   WritingMaterial? _material;
+
+  /// Unsaved text per kind, kept when switching kinds so edits are not lost.
+  final _unsaved = <WritingKind, String>{};
+
+  /// True while a written draft is being saved; Stop is hidden then, as the
+  /// file replacement cannot be undone halfway.
+  bool _committing = false;
   String? _unavailable;
   WritingKind _kind = WritingKind.briefing;
   WritingDraft? _draft;
@@ -71,14 +79,30 @@ class _ConferenceWritingScreenState
   }
 
   Future<void> _load() async {
-    final material = await ref.read(writingMaterialProvider)(
-      widget.conferenceId,
-    );
-    // Reading every summary can take a while; the screen may be gone.
-    if (!mounted) return;
-    final unavailable = await ref
-        .read(summaryModelAccessProvider)
-        .unavailableReason();
+    if (_loadFailed) {
+      setState(() {
+        _loadFailed = false;
+        _loading = true;
+      });
+    }
+    WritingMaterial? material;
+    String? unavailable;
+    try {
+      material = await ref.read(writingMaterialProvider)(widget.conferenceId);
+      // Reading every summary can take a while; the screen may be gone.
+      if (!mounted) return;
+      unavailable = await ref
+          .read(summaryModelAccessProvider)
+          .unavailableReason();
+    } on Object {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadFailed = true;
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _material = material;
@@ -103,13 +127,14 @@ class _ConferenceWritingScreenState
     setState(() {
       _draft = draft;
       _draftUnreadable = unreadable;
-      _text.text = draft?.text ?? '';
-      _dirty = false;
+      // Edits made before switching away come back, still unsaved.
+      _text.text = _unsaved.remove(kind) ?? draft?.text ?? '';
     });
   }
 
   void _choose(WritingKind kind) {
     if (_running || _saving || kind == _kind) return;
+    if (_dirty) _unsaved[_kind] = _text.text;
     setState(() {
       _kind = kind;
       _draft = null;
@@ -167,8 +192,15 @@ class _ConferenceWritingScreenState
       final store = await ref.read(writingStoreProvider)();
       // Stop pressed after the model answered still means nothing is saved.
       if (!current()) return;
-      await store.save(draft);
-      if (!current() || kind != _kind) return;
+      // From here the file is replaced; Stop is hidden until it is done.
+      setState(() => _committing = true);
+      try {
+        await store.save(draft);
+      } finally {
+        if (mounted) setState(() => _committing = false);
+      }
+      if (!mounted || kind != _kind) return;
+      _unsaved.remove(kind);
       setState(() {
         _draft = draft;
         _draftUnreadable = false;
@@ -260,6 +292,28 @@ class _ConferenceWritingScreenState
       appBar: AppBar(title: const Text('Write up')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
+          : _loadFailed
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(TokenSpace.space4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text(
+                      'The session summaries could not be read.',
+                      key: Key('writing-load-failed'),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: TokenSpace.space3),
+                    OutlinedButton(
+                      key: const Key('writing-retry'),
+                      onPressed: _load,
+                      child: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ),
+            )
           : _material == null
           ? const Center(child: Text('Conference not found'))
           : SingleChildScrollView(
@@ -353,14 +407,15 @@ class _ConferenceWritingScreenState
                 'minutes; stay on this screen.',
       style: theme.textTheme.bodyMedium,
     ),
-    Align(
-      alignment: AlignmentDirectional.centerStart,
-      child: TextButton(
-        key: const Key('writing-stop'),
-        onPressed: _stop,
-        child: const Text('Stop'),
+    if (!_committing)
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton(
+          key: const Key('writing-stop'),
+          onPressed: _stop,
+          child: const Text('Stop'),
+        ),
       ),
-    ),
     const SizedBox(height: TokenSpace.space3),
   ];
 
@@ -414,7 +469,22 @@ class _ConferenceWritingScreenState
   List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
     final stale =
         d.sourcesFingerprint != writingSourcesFingerprint(_material!.sources);
+    // A session used for this draft has been marked private since: the
+    // draft must not be copied until it is written again without it.
+    final usesPrivate = d.sessionIds.any(_material!.privateIds.contains);
+    final locked = _running || _saving;
     return [
+      if (usesPrivate) ...[
+        Text(
+          'This draft uses a session that is now private, so it cannot be '
+          'copied. Write again to leave that session out.',
+          key: const Key('writing-private'),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
+        const SizedBox(height: TokenSpace.space2),
+      ],
       Text(
         'Machine-generated by ${d.modelId}${d.edited ? ', edited by you' : ''}. '
         'It may be wrong; check it against your sessions before sharing.',
@@ -448,6 +518,8 @@ class _ConferenceWritingScreenState
       TextField(
         key: const Key('writing-text'),
         controller: _text,
+        // No editing while a new draft is written over this one.
+        enabled: !_running,
         maxLines: null,
         minLines: 8,
         keyboardType: TextInputType.multiline,
@@ -463,13 +535,15 @@ class _ConferenceWritingScreenState
         children: [
           OutlinedButton.icon(
             key: const Key('writing-copy'),
-            onPressed: _text.text.trim().isEmpty ? null : _copy,
+            onPressed: usesPrivate || locked || _text.text.trim().isEmpty
+                ? null
+                : _copy,
             icon: const Icon(Icons.copy_outlined),
             label: const Text('Copy'),
           ),
           OutlinedButton.icon(
             key: const Key('writing-save'),
-            onPressed: _dirty && !_saving && _text.text.trim().isNotEmpty
+            onPressed: _dirty && !locked && _text.text.trim().isNotEmpty
                 ? _saveEdits
                 : null,
             icon: const Icon(Icons.save_outlined),

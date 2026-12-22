@@ -322,6 +322,91 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('P3-03 a draft from a session made private since cannot be '
+      'copied (Codex review round 2)', (tester) async {
+    store.drafts[WritingKind.linkedin] = saved(WritingKind.linkedin, 'Post');
+    final m = WritingMaterial(
+      context: const WritingContext(conferenceName: 'Samlytics'),
+      sources: [source('s0')],
+      withoutSummary: 0,
+      privateLeftOut: 1,
+      privateIds: const {'s1'},
+    );
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: m,
+    );
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-private')), findsOneWidget);
+    expect(enabled(tester, 'writing-copy'), isFalse);
+  });
+
+  testWidgets('P3-03 unsaved edits survive switching kind and back (Codex '
+      'review round 2)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    expect(find.text('Outline'), findsWidgets);
+    await tester.tap(find.byKey(const Key('writing-kind-briefing')));
+    await tester.pumpAndSettle();
+    expect(find.text('Mine'), findsOneWidget);
+    expect(enabled(tester, 'writing-save'), isTrue);
+    expect(store.drafts[WritingKind.briefing]!.text, 'Old');
+  });
+
+  testWidgets('P3-03 the old draft cannot be edited or saved while a new '
+      'one is written, and Stop is hidden while it is saved (Codex review '
+      'round 2)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    final engine = FakeTextGenerationEngine(respond: (_) => 'New')
+      ..gate = Completer<void>();
+    await pump(tester, engine: engine);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byKey(const Key('writing-text'))).enabled,
+      isFalse,
+    );
+    expect(enabled(tester, 'writing-save'), isFalse);
+    expect(enabled(tester, 'writing-copy'), isFalse);
+
+    store.saveGate = Completer<void>();
+    engine.gate!.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('writing-progress')), findsOneWidget);
+    expect(find.byKey(const Key('writing-stop')), findsNothing);
+    store.saveGate!.complete();
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'New');
+    expect(find.text('New'), findsOneWidget);
+  });
+
+  testWidgets('P3-03 a loading failure offers Try again instead of a '
+      'spinner forever (Codex review round 2)', (tester) async {
+    var calls = 0;
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      loadMaterial: (_) async {
+        if (calls++ == 0) throw const FileSystemException('busy');
+        return material();
+      },
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-load-failed')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-retry')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-sources')), findsOneWidget);
+  });
+
   testWidgets('P3-03 FR-TRN-03 no writing while a recording runs', (
     tester,
   ) async {

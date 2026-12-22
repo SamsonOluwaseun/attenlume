@@ -20,6 +20,7 @@ class WritingMaterial {
     required this.withoutSummary,
     required this.privateLeftOut,
     this.unreadable = 0,
+    this.privateIds = const {},
   });
 
   final WritingContext context;
@@ -35,6 +36,10 @@ class WritingMaterial {
 
   /// Summaries that could not be read.
   final int unreadable;
+
+  /// Sessions marked private now. A draft written from one of them before
+  /// it was marked private must not be copied (P3-03).
+  final Set<String> privateIds;
 }
 
 /// Loads a conference's goals, role and session summaries. Private sessions
@@ -67,11 +72,11 @@ final writingMaterialProvider =
         final store = await ref.read(summaryStoreProvider)();
         final sources = <WritingSource>[];
         var without = 0;
-        var private = 0;
+        final privateIds = <String>{};
         var unreadable = 0;
         for (final a in activities) {
           if (a.isPrivate) {
-            private++;
+            privateIds.add(a.id);
             continue;
           }
           try {
@@ -102,7 +107,8 @@ final writingMaterialProvider =
           ),
           sources: sources,
           withoutSummary: without,
-          privateLeftOut: private,
+          privateLeftOut: privateIds.length,
+          privateIds: privateIds,
           unreadable: unreadable,
         );
       },
