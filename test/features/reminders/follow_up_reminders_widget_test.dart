@@ -33,6 +33,7 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
   bool? permission = true;
   final scheduled = <Activity>[];
   final cancelled = <String>[];
+  final requestPermissionFlags = <bool>[];
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
 
   @override
@@ -52,6 +53,7 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
     Activity activity, {
     bool requestPermission = false,
   }) async {
+    requestPermissionFlags.add(requestPermission);
     scheduled.add(activity);
     return status;
   }
@@ -1539,6 +1541,205 @@ void main() {
       expect(message, contains('no alert'));
       expect(message, contains('marked done'));
       expect(message, isNot(contains('\u2014')));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen preserves reminder and done state changed behind editor when saving unrelated field',
+    (tester) async {
+      final conf = await t.conference();
+      final originalReminder = DateTime.utc(2026, 11, 5, 9, 0);
+      final newerReminder = DateTime.utc(2026, 11, 8, 14, 0);
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Original title',
+        followUpText: 'Email slides',
+        followUpReminderUtc: originalReminder,
+        followUpDone: false,
+      );
+
+      Activity? popped;
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-edit-preserve-done'),
+                onPressed: () async {
+                  popped = await Navigator.of(context).push<Activity>(
+                    MaterialPageRoute<Activity>(
+                      builder: (_) => ActivityEditorScreen(activityId: act.id),
+                    ),
+                  );
+                },
+                child: const Text('Edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-edit-preserve-done')));
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ActivityEditorScreen)),
+      );
+      final coordinator = container.read(followUpReminderCoordinatorProvider);
+      await coordinator.setReminder(act.id, newerReminder);
+      await coordinator.markDone(act.id);
+
+      scheduler.scheduled.clear();
+      scheduler.cancelled.clear();
+      scheduler.requestPermissionFlags.clear();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-title-field')),
+        'Updated title',
+      );
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final stored = (await t.activities.get(act.id))!;
+      expect(stored.title, 'Updated title');
+      expect(stored.followUpReminderUtc, newerReminder);
+      expect(stored.followUpDone, isTrue);
+      expect(popped?.title, 'Updated title');
+      expect(popped?.followUpReminderUtc, newerReminder);
+      expect(popped?.followUpDone, isTrue);
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, contains(act.id));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen preserves updated reminder time changed behind editor and syncs scheduling from stored row',
+    (tester) async {
+      final conf = await t.conference();
+      final originalReminder = DateTime.utc(2026, 11, 5, 9, 0);
+      final newerReminder = DateTime.utc(2026, 11, 9, 11, 30);
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Original title',
+        contactName: 'Sam Sample',
+        followUpText: 'Email slides',
+        followUpReminderUtc: originalReminder,
+        followUpDone: false,
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-edit-preserve-time'),
+                onPressed: () {
+                  Navigator.of(context).push<Activity>(
+                    MaterialPageRoute<Activity>(
+                      builder: (_) => ActivityEditorScreen(activityId: act.id),
+                    ),
+                  );
+                },
+                child: const Text('Edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-edit-preserve-time')));
+      await tester.pumpAndSettle();
+
+      await t.activities.setFollowUpReminder(act.id, newerReminder);
+
+      scheduler.scheduled.clear();
+      scheduler.cancelled.clear();
+      scheduler.requestPermissionFlags.clear();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-title-field')),
+        'Renamed chat',
+      );
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final stored = (await t.activities.get(act.id))!;
+      expect(stored.title, 'Renamed chat');
+      expect(stored.followUpReminderUtc, newerReminder);
+      expect(stored.followUpDone, isFalse);
+      expect(scheduler.scheduled, hasLength(1));
+      expect(scheduler.scheduled.single.followUpReminderUtc, newerReminder);
+      expect(scheduler.scheduled.single.title, 'Renamed chat');
+      expect(scheduler.requestPermissionFlags, [false]);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 ActivityEditorScreen still clears stored reminder when follow-up text is cleared',
+    (tester) async {
+      final conf = await t.conference();
+      final originalReminder = DateTime.utc(2026, 11, 5, 9, 0);
+      final newerReminder = DateTime.utc(2026, 11, 9, 11, 30);
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Original title',
+        followUpText: 'Email slides',
+        followUpReminderUtc: originalReminder,
+        followUpDone: false,
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          tester: tester,
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                key: const Key('open-edit-clear-followup'),
+                onPressed: () {
+                  Navigator.of(context).push<Activity>(
+                    MaterialPageRoute<Activity>(
+                      builder: (_) => ActivityEditorScreen(activityId: act.id),
+                    ),
+                  );
+                },
+                child: const Text('Edit'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('open-edit-clear-followup')));
+      await tester.pumpAndSettle();
+
+      await t.activities.setFollowUpReminder(act.id, newerReminder);
+      await t.activities.markFollowUpDone(act.id, done: true);
+
+      scheduler.scheduled.clear();
+      scheduler.cancelled.clear();
+      scheduler.requestPermissionFlags.clear();
+
+      await tester.enterText(
+        find.byKey(const Key('activity-follow-up-field')),
+        '',
+      );
+      await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
+      await tester.pumpAndSettle();
+
+      final stored = (await t.activities.get(act.id))!;
+      expect(stored.followUpText, isNull);
+      expect(stored.followUpReminderUtc, isNull);
+      expect(stored.followUpDone, isFalse);
+      expect(scheduler.scheduled, isEmpty);
+      expect(scheduler.cancelled, contains(act.id));
     },
   );
 }

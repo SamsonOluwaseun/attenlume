@@ -318,6 +318,7 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
       final followUp = _followUpController.text.trim();
       final reminderUtc = followUp.isEmpty ? null : _followUpReminderUtc;
       final followUpDone = followUp.isEmpty ? false : _followUpDone;
+      final writeReminderFields = _reminderEdited || followUp.isEmpty;
 
       Activity saved;
       if (_isEditing) {
@@ -346,8 +347,12 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
               contactDetails.isEmpty ? null : contactDetails,
             ),
             followUpText: Value(followUp.isEmpty ? null : followUp),
-            followUpReminderUtc: Value(reminderUtc?.toUtc()),
-            followUpDone: Value(followUpDone),
+            followUpReminderUtc: writeReminderFields
+                ? Value(reminderUtc?.toUtc())
+                : const Value.absent(),
+            followUpDone: writeReminderFields
+                ? Value(followUpDone)
+                : const Value.absent(),
           ),
         );
         saved = (await actRepo.get(existing.id))!;
