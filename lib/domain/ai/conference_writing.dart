@@ -427,13 +427,18 @@ final _opening = RegExp(
   caseSensitive: false,
 );
 
-/// A revising verb aimed at the draft itself: "shorten it", "make this
-/// more formal", "change the tone". "Should I change how I measure
-/// customer retention?" names no draft, so it stays (Codex review round 19).
+/// A revising verb aimed at the draft itself: "shorten it", "change the
+/// tone", "make it more formal". "Should I change how I measure customer
+/// retention?" names no draft (round 19); "make" and "change" count only
+/// with a style word or a draft noun, so "make this a priority" stays
+/// (round 20).
 const _reviseDraft =
-    r'(refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|'
-    r'edit|tweak|make|tailor|polish) (it|this|that|the (draft|post|briefing|'
-    r'outline|blog|article|text|wording|tone|piece|version))\b';
+    r'((refine|revise|shorten|lengthen|rewrite|reword|tweak|tailor|polish) '
+    r'(it|this|that)\b'
+    r'|(refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|'
+    r'edit|tweak|tailor|polish) the (draft|post|briefing|outline|blog|'
+    r'article|text|wording|tone|piece|version)\b'
+    r'|make (it|this|that) (shorter|longer|punchier|more|less|simpler)\b)';
 
 /// Whole offers to revise the draft, phrased as an assistant speaks to its
 /// user. "Let me know if these changes have affected your team." and
@@ -454,11 +459,8 @@ final _closings = [
     '$_reviseDraft',
     caseSensitive: false,
   ),
-  RegExp(
-    r'^\s*(shall|should) i '
-    '$_reviseDraft',
-    caseSensitive: false,
-  ),
+  // No "Shall I / Should I ..." pattern: posts are written in the first
+  // person, so such a question is as likely the writing as an offer.
   RegExp(
     r'^\s*feel free to (adjust|edit|change|tweak|modify)\b.*\b(the|this) (draft|post|briefing|outline|blog|article|tone|wording|text)\b',
     caseSensitive: false,

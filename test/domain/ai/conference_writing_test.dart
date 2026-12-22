@@ -294,6 +294,9 @@ void main() {
         // Round 19: a real question to readers, naming no draft.
         'Smaller teams win.\n\nShould I change how I measure customer '
             'retention?',
+        // Round 20: first-person questions are writing.
+        'Smaller teams win.\n\nShould I make this a priority for my team?',
+        'Smaller teams win.\n\nShall I change this before next quarter?',
         'Smaller teams win.\n\nWould you like me to add you to the '
             'speaker list?',
         // Round 13: an offer to readers, not to revise the draft.
@@ -308,7 +311,7 @@ void main() {
         'Let me know if you would like me to shorten it.',
         "Let me know if there's anything else.",
         'Would you like me to tailor it for a technical audience?',
-        'Shall I make it more formal?',
+        'Would you like me to make it more formal?',
         'Feel free to tweak the wording.',
       ]) {
         expect(
