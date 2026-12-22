@@ -264,6 +264,29 @@ String writingSystemPrompt(WritingKind kind, int words) =>
     '- Start with the writing itself. No greeting, no sign-off, no '
     'placeholders such as [Your Name], no comments about the draft.';
 
+/// [context] bounded to about [maxTokens] (Codex review round 25): the
+/// name and role are cut to a sensible length and goals are kept in their
+/// given order (priority goals first) while they fit, so long goals cannot
+/// crowd the session notes out of the model.
+WritingContext fitWritingContext(WritingContext context, int maxTokens) {
+  String cut(String text, int max) =>
+      text.length <= max ? text : '${text.substring(0, max)}…';
+  final name = cut(_oneLine(context.conferenceName), 120);
+  final role = context.role == null ? null : cut(_oneLine(context.role!), 60);
+  final goals = <String>[];
+  var used = estimateTokens(
+    writingPrompt(WritingContext(conferenceName: name, role: role), const []),
+  );
+  for (final goal in context.goals) {
+    final line = cut(_oneLine(goal), 200);
+    final cost = estimateTokens('- $line') + 1;
+    if (used + cost > maxTokens) break;
+    goals.add(line);
+    used += cost;
+  }
+  return WritingContext(conferenceName: name, role: role, goals: goals);
+}
+
 /// The user turn: conference context, then the fitted session notes.
 String writingPrompt(WritingContext context, List<String> lines) {
   final goals = context.goals.isEmpty

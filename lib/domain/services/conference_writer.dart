@@ -55,27 +55,51 @@ class ConferenceWriter {
     final answer = answerTokensFor(kind);
     final words = (kind.words * answer / kind.answerTokens).round();
     final system = writingSystemPrompt(kind, words);
-    final budget =
+    // The conference details are bounded first, so long goals cannot leave
+    // the session notes no room (Codex review round 25).
+    final bounded = fitWritingContext(
+      context,
+      (engine.contextTokens * 0.2).floor(),
+    );
+    var budget =
         engine.contextTokens -
         estimateTokens(system) -
-        estimateTokens(writingPrompt(context, const [])) -
+        estimateTokens(writingPrompt(bounded, const [])) -
         answer -
         _overheadTokens;
-    if (budget < _minMaterialTokens) {
-      throw StateError('The model context is too small for writing');
+    ({List<String> lines, List<String> sessionIds, int leftOut})? fitted;
+    String? prompt;
+    // The fit uses a cautious estimate; the model's own tokenizer then
+    // checks the whole request, and the notes are refitted tighter while
+    // dense text (other scripts, numbers) runs over (Codex review round 25).
+    for (var attempt = 0; attempt < 4; attempt++) {
+      if (budget < _minMaterialTokens) break;
+      final candidate = fitWritingSources(sources, budget);
+      // Never send a request that cannot fit the model, nor one left with
+      // no session content to write from.
+      if (candidate.sessionIds.isEmpty ||
+          candidate.lines.fold(0, (n, l) => n + estimateTokens(l) + 1) >
+              budget) {
+        break;
+      }
+      final text = writingPrompt(bounded, candidate.lines);
+      final over = await _overBy(system, text, answer);
+      _checkCancelled();
+      if (over <= 0) {
+        fitted = candidate;
+        prompt = text;
+        break;
+      }
+      budget -= over + _overheadTokens;
     }
-    final fitted = fitWritingSources(sources, budget);
-    // Never send a request that cannot fit the model, nor one left with no
-    // session content to write from.
-    if (fitted.sessionIds.isEmpty ||
-        fitted.lines.fold(0, (n, l) => n + estimateTokens(l) + 1) > budget) {
+    if (fitted == null || prompt == null) {
       throw StateError('The model context is too small for writing');
     }
     _checkCancelled();
     final text = await engine.generate(
       TextGenerationRequest(
         system: system,
-        prompt: writingPrompt(context, fitted.lines),
+        prompt: prompt,
         maxOutputTokens: answer,
         temperature: 0.4,
       ),
@@ -97,6 +121,21 @@ class ConferenceWriter {
       sessionIds: fitted.sessionIds,
       sessionsLeftOut: fitted.leftOut,
     );
+  }
+
+  /// Tokens by which [system] + [prompt] + the [answer] reserve overrun the
+  /// model context, counted with the model's tokenizer (0 or less: fits).
+  /// If counting fails, the cautious estimate the fit used stands.
+  Future<int> _overBy(String system, String prompt, int answer) async {
+    try {
+      final used =
+          await engine.countTokens(system) + await engine.countTokens(prompt);
+      return used + answer + _overheadTokens - engine.contextTokens;
+    } on TextGenerationCancelledException {
+      rethrow;
+    } on Object {
+      return 0;
+    }
   }
 
   /// Stops the current request; [write] then throws

@@ -515,6 +515,69 @@ void main() {
       expect(engine.requests.single.system, contains('about 614 words'));
     });
 
+    test(
+      'P3-03 dense text is checked with the model tokenizer and the '
+      'notes refitted, so the request fits (Codex review round 25)',
+      () async {
+        // Two characters a token: twice as dense as the fit's estimate.
+        final engine = FakeTextGenerationEngine(
+          respond: (_) => 'Draft',
+          contextTokens: 2048,
+        )..tokens = (text) => (text.length / 2).ceil();
+        final writer = ConferenceWriter(engine: engine);
+        await writer.write(
+          WritingKind.linkedin,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [
+            for (var i = 0; i < 12; i++)
+              source('s$i', summary: summaryOf('s$i', text: 'x ' * 300)),
+          ],
+        );
+        final request = engine.requests.single;
+        expect(
+          engine.tokens(request.system) +
+              engine.tokens(request.prompt) +
+              request.maxOutputTokens,
+          lessThanOrEqualTo(2048),
+        );
+      },
+    );
+
+    test('P3-03 a tokenizer that fails falls back to the estimate', () async {
+      final engine = FakeTextGenerationEngine(respond: (_) => 'Draft')
+        ..tokens = (_) => throw StateError('no tokenizer');
+      final draft = await ConferenceWriter(engine: engine).write(
+        WritingKind.briefing,
+        conferenceId: 'conf-1',
+        context: context,
+        sources: [source('a')],
+      );
+      expect(draft.text, 'Draft');
+    });
+
+    test('P3-03 very long goals are bounded, priority goals first, and '
+        'never crowd the notes out (Codex review round 25)', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 2048,
+      );
+      final draft = await ConferenceWriter(engine: engine).write(
+        WritingKind.briefing,
+        conferenceId: 'conf-1',
+        context: WritingContext(
+          conferenceName: 'Samlytics Conference 2026',
+          goals: [for (var i = 0; i < 200; i++) 'Goal $i ${'y' * 150}'],
+        ),
+        sources: [source('a')],
+      );
+      final prompt = engine.requests.single.prompt;
+      expect(draft.sessionIds, ['a']);
+      expect(prompt, contains('Goal 0 '));
+      expect(prompt, isNot(contains('Goal 199 ')));
+      expect(prompt, contains('[S1] SUMMARY:'));
+    });
+
     test('P3-03 no summaries, an empty answer and a context too small are '
         'refused', () async {
       final writer = ConferenceWriter(
