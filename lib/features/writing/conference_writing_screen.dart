@@ -571,7 +571,11 @@ class _ConferenceWritingScreenState
 
   List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
     final stale =
-        d.sourcesFingerprint != writingSourcesFingerprint(_material!.sources);
+        d.sourcesFingerprint !=
+        writingSourcesFingerprint(
+          _material!.sources,
+          context: _material!.context,
+        );
     // Every session this draft used must still exist and not be private;
     // otherwise it stays hidden until written again (P3-03).
     final public = _material!.publicIds;
@@ -608,8 +612,8 @@ class _ConferenceWritingScreenState
         ),
       if (stale)
         Text(
-          'Session summaries changed after this was written. Write again to '
-          'include the changes.',
+          'Session summaries or the conference details changed after this '
+          'was written. Write again to include the changes.',
           key: const Key('writing-stale'),
           style: muted,
         ),

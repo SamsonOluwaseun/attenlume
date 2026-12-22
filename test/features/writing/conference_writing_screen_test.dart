@@ -157,7 +157,10 @@ void main() {
     modelId: 'gemma',
     createdAt: DateTime.utc(2026, 12, 22),
     text: text,
-    sourcesFingerprint: writingSourcesFingerprint(material().sources),
+    sourcesFingerprint: writingSourcesFingerprint(
+      material().sources,
+      context: material().context,
+    ),
     sessionIds: const ['s0', 's1'],
   );
 
@@ -221,7 +224,10 @@ void main() {
       modelId: 'gemma',
       createdAt: DateTime.utc(2026, 12, 22),
       text: 'Slide 1: Why it matters',
-      sourcesFingerprint: writingSourcesFingerprint(material().sources),
+      sourcesFingerprint: writingSourcesFingerprint(
+        material().sources,
+        context: material().context,
+      ),
       sessionIds: const ['s0', 's1'],
     );
     await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
@@ -260,7 +266,10 @@ void main() {
       modelId: modelId,
       createdAt: DateTime.utc(2026, 12, 22),
       text: 'Briefing',
-      sourcesFingerprint: writingSourcesFingerprint(material().sources),
+      sourcesFingerprint: writingSourcesFingerprint(
+        material().sources,
+        context: material().context,
+      ),
       sessionIds: const ['s0', 's1'],
     );
     store.drafts[WritingKind.briefing] = byModel('gemma-3-1b-it-q4');

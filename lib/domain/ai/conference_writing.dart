@@ -222,9 +222,16 @@ class WritingDraft {
 bool isSmallWritingModel(String modelId) =>
     RegExp(r'(^|[-_])1b([-_]|$)').hasMatch(modelId.toLowerCase());
 
-/// Changes when a summary is added, removed or rewritten, or a title changes.
-String writingSourcesFingerprint(List<WritingSource> sources) {
+/// Changes when a summary is added, removed or rewritten, a title changes,
+/// or the conference name, attendee role or goals change: all of them shape
+/// the draft (Codex review round 16).
+String writingSourcesFingerprint(
+  List<WritingSource> sources, {
+  required WritingContext context,
+}) {
   final parts = [
+    'CONTEXT|${context.conferenceName}|${context.role ?? ''}|'
+        '${context.goals.join('|')}',
     for (final s in [
       ...sources,
     ]..sort((a, b) => a.activityId.compareTo(b.activityId)))
@@ -298,7 +305,11 @@ String writingPrompt(WritingContext context, List<String> lines) {
   while (running > budget) {
     _Block? most;
     for (final b in blocks) {
-      if (b.items.isNotEmpty &&
+      // A session without summary text keeps its last point: removing it
+      // would leave a bare title, and whole sessions are left out later
+      // instead (Codex review round 16).
+      final keep = b.summary.isEmpty ? 1 : 0;
+      if (b.items.length > keep &&
           (most == null || b.items.length > most.items.length)) {
         most = b;
       }

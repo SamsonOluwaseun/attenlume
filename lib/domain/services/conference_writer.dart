@@ -93,7 +93,7 @@ class ConferenceWriter {
       modelId: engine.modelId,
       createdAt: _clock(),
       text: cleaned,
-      sourcesFingerprint: writingSourcesFingerprint(sources),
+      sourcesFingerprint: writingSourcesFingerprint(sources, context: context),
       sessionIds: fitted.sessionIds,
       sessionsLeftOut: fitted.leftOut,
     );

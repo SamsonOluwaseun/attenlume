@@ -115,24 +115,40 @@ void main() {
       expect(fitted.lines.join(' '), contains('zzzz'));
     });
 
-    test('P3-03 sessions thinned to their titles alone are left out, and '
-        'with none left nothing is written (Codex review round 15)', () {
-      List<WritingSource> pointsOnly() => [
+    test('P3-03 no session is ever sent as a bare title, however tight '
+        'the budget (Codex review rounds 15 and 16)', () {
+      final sources = [
         for (final id in ['a', 'b', 'c'])
           source(id, summary: summaryOf(id, text: '', points: 3)),
-      ];
-      final none = fitWritingSources(pointsOnly(), 12);
-      expect(none.lines, isEmpty);
-      expect(none.sessionIds, isEmpty);
-      expect(none.leftOut, 3);
-      // A session with summary text survives; the bare ones are counted out.
-      final mixed = fitWritingSources([
-        ...pointsOnly(),
         source('d', summary: summaryOf('d', text: 'Real content.')),
-      ], 30);
-      expect(mixed.sessionIds, ['d']);
-      expect(mixed.leftOut, 3);
-      expect(mixed.lines.every((l) => l.startsWith('[S4]')), isTrue);
+      ];
+      for (final budget in [8, 12, 14, 20, 30, 60]) {
+        final fitted = fitWritingSources(sources, budget);
+        for (final (i, id) in fitted.sessionIds.indexed) {
+          final code =
+              '[S${sources.indexWhere((s) => s.activityId == id) + 1}]';
+          final content = fitted.lines.where(
+            (l) => l.startsWith(code) && !l.startsWith('$code SESSION:'),
+          );
+          expect(content, isNotEmpty, reason: 'budget $budget, session $i');
+        }
+        expect(
+          fitted.sessionIds.length + fitted.leftOut,
+          4,
+          reason: 'budget $budget',
+        );
+      }
+    });
+
+    test('P3-03 a points-only session keeps its last point while whole '
+        'sessions are left out instead (Codex review round 16)', () {
+      final fitted = fitWritingSources([
+        for (final id in ['a', 'b', 'c'])
+          source(id, summary: summaryOf(id, text: '', points: 3)),
+      ], 14);
+      expect(fitted.sessionIds, isNotEmpty);
+      expect(fitted.lines.any((l) => l.contains('POINT:')), isTrue);
+      expect(fitted.sessionIds.length + fitted.leftOut, 3);
     });
 
     test('P3-03 a session cut down to its title alone is not written from '
@@ -352,16 +368,42 @@ void main() {
         'rewritten or added, not when the order changes', () {
       final a = source('a');
       final b = source('b');
-      final base = writingSourcesFingerprint([a, b]);
-      expect(writingSourcesFingerprint([b, a]), base);
+      final base = writingSourcesFingerprint([a, b], context: context);
+      expect(writingSourcesFingerprint([b, a], context: context), base);
       expect(
         writingSourcesFingerprint([
           a,
           source('b', summary: summaryOf('b', at: DateTime.utc(2026, 12, 2))),
-        ]),
+        ], context: context),
         isNot(base),
       );
-      expect(writingSourcesFingerprint([a, b, source('c')]), isNot(base));
+      expect(
+        writingSourcesFingerprint([a, b, source('c')], context: context),
+        isNot(base),
+      );
+      // The conference details shape the draft too (round 16).
+      for (final changed in const [
+        WritingContext(
+          conferenceName: 'Renamed',
+          role: 'Speaker',
+          goals: ['Find data mesh case studies', 'Meet two partners'],
+        ),
+        WritingContext(
+          conferenceName: 'Samlytics Conference 2026',
+          role: 'Exhibitor',
+          goals: ['Find data mesh case studies', 'Meet two partners'],
+        ),
+        WritingContext(
+          conferenceName: 'Samlytics Conference 2026',
+          role: 'Speaker',
+          goals: ['Meet two partners'],
+        ),
+      ]) {
+        expect(
+          writingSourcesFingerprint([a, b], context: changed),
+          isNot(base),
+        );
+      }
     });
   });
 
@@ -397,7 +439,7 @@ void main() {
       expect(draft.edited, isFalse);
       expect(
         draft.sourcesFingerprint,
-        writingSourcesFingerprint([source('a'), source('b')]),
+        writingSourcesFingerprint([source('a'), source('b')], context: context),
       );
     });
 
