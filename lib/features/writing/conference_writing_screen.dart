@@ -398,11 +398,13 @@ class _ConferenceWritingScreenState
     // Leaving with unsaved edits, here or cached for another kind, asks
     // first instead of losing them silently (Codex review round 8).
     return PopScope(
-      canPop: !_hasUnsavedEdits,
+      // While a save runs, Back waits: offering "Discard" then could not
+      // stop the edits being written (Codex review round 10).
+      canPop: !_saving && !_hasUnsavedEdits,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) {
           _abandonRun();
-        } else {
+        } else if (!_saving) {
           unawaited(_confirmLeave());
         }
       },

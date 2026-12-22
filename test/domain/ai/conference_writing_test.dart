@@ -218,6 +218,21 @@ void main() {
       expect(cleanWritingAnswer('  $draft  '), draft);
       expect(cleanWritingAnswer('Sure: one line only'), 'Sure: one line only');
     });
+
+    test('P3-03 a real opening or call to action is kept; only lines about '
+        'the draft go (Codex review round 10)', () {
+      const writing =
+          "Here's what I learned at the conference:\n\nSmaller teams win.\n\n"
+          'Feel free to ask questions about our approach.';
+      expect(cleanWritingAnswer(writing), writing);
+      expect(
+        cleanWritingAnswer(
+          "Sure, here's the briefing:\n\nSmaller teams win.\n\n"
+          'Feel free to adjust the tone.',
+        ),
+        'Smaller teams win.',
+      );
+    });
   });
 
   group('P3-03 WritingDraft', () {

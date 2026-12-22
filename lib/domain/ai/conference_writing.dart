@@ -382,8 +382,12 @@ class _Block {
 }
 
 final _separator = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');
+
+/// Only a line that introduces the draft itself ("Okay, here's a LinkedIn
+/// post drafted from the notes:"). An opening of the writing such as
+/// "Here's what I learned at the conference:" stays (Codex review round 10).
 final _opening = RegExp(
-  r"^\s*(okay|ok|sure|certainly|of course|here'?s|here is|below is)\b.*:\s*$",
+  r"^\s*((okay|ok|sure|certainly|of course)\b[,!.]?\s*)?(here'?s|here is|below is|this is)\b[^:]*\b(draft|post|briefing|outline|blog|article|version|write-?up)\w*\b[^:]*:\s*$",
   caseSensitive: false,
 );
 
@@ -391,7 +395,7 @@ final _opening = RegExp(
 /// "Would you like me to refine this?"). A closing question to readers,
 /// such as "Would you like to see this in your industry?", stays.
 final _closing = RegExp(
-  r"^\s*(let me know if (you('d| would) like|you want|i should|there'?s anything|anything)\b|i hope this (helps|works|is)\b|feel free to (ask|let|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
+  r"^\s*(let me know if (you('d| would) like|you want|i should|there'?s anything|anything)\b|i hope this (helps|works|is)\b|feel free to (let me know|adjust|edit|change|tweak|modify)\b|(would you like|do you want) me to\b|if you('d| would) like (me to|any)\b)",
   caseSensitive: false,
 );
 final _placeholder = RegExp(

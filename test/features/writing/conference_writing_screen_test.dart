@@ -473,6 +473,33 @@ void main() {
     expect(store.drafts[WritingKind.briefing]!.text, 'Old');
   });
 
+  testWidgets('P3-03 Back waits while a save runs, so saved edits are '
+      'never offered as discardable (Codex review round 10)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      pushed: true,
+    );
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    store.saveGate = Completer<void>();
+    await tester.ensureVisible(find.byKey(const Key('writing-save')));
+    await tester.tap(find.byKey(const Key('writing-save')));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.byType(ConferenceWritingScreen), findsOneWidget);
+    store.saveGate!.complete();
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'Mine');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.byType(ConferenceWritingScreen), findsNothing);
+  });
+
   testWidgets('P3-03 leaving with nothing unsaved does not ask', (
     tester,
   ) async {
