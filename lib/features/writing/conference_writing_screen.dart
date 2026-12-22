@@ -302,7 +302,7 @@ class _ConferenceWritingScreenState
     final muted = theme.textTheme.bodyMedium?.copyWith(
       color: theme.colorScheme.onSurfaceVariant,
     );
-    return Scaffold(
+    final scaffold = Scaffold(
       appBar: AppBar(title: const Text('Write up')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -376,6 +376,48 @@ class _ConferenceWritingScreenState
               ),
             ),
     );
+    // Leaving with unsaved edits, here or cached for another kind, asks
+    // first instead of losing them silently (Codex review round 8).
+    return PopScope(
+      canPop: !_hasUnsavedEdits,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmLeave());
+      },
+      child: scaffold,
+    );
+  }
+
+  bool get _hasUnsavedEdits => _dirty || _unsaved.isNotEmpty;
+
+  Future<void> _confirmLeave() async {
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Leave without saving?'),
+        content: const Text(
+          'Your changes to the write-up have not been saved. Leaving '
+          'discards them.',
+        ),
+        actions: [
+          TextButton(
+            key: const Key('writing-leave-stay'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Stay'),
+          ),
+          TextButton(
+            key: const Key('writing-leave-discard'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Discard and leave'),
+          ),
+        ],
+      ),
+    );
+    if (leave != true || !mounted) return;
+    setState(() {
+      _unsaved.clear();
+      _dirty = false;
+    });
+    Navigator.of(context).pop();
   }
 
   List<Widget> _sourceRows(TextStyle? muted) {

@@ -102,6 +102,7 @@ void main() {
     bool recording = false,
     Future<WritingMaterial?> Function(String)? loadMaterial,
     Future<WritingStore> Function()? openStore,
+    bool pushed = false,
   }) async {
     final m = given ?? material();
     await tester.pumpWidget(
@@ -119,10 +120,26 @@ void main() {
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
-          home: ConferenceWritingScreen(conferenceId: conferenceId),
+          home: pushed
+              ? Builder(
+                  builder: (context) => TextButton(
+                    key: const Key('open-writing'),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            ConferenceWritingScreen(conferenceId: conferenceId),
+                      ),
+                    ),
+                    child: const Text('Open'),
+                  ),
+                )
+              : ConferenceWritingScreen(conferenceId: conferenceId),
         ),
       ),
     );
+    if (pushed) {
+      await tester.tap(find.byKey(const Key('open-writing')));
+    }
     if (loadMaterial == null) await tester.pumpAndSettle();
   }
 
@@ -418,6 +435,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Mine'), findsOneWidget);
     expect(enabled(tester, 'writing-save'), isTrue);
+  });
+
+  testWidgets('P3-03 leaving with unsaved edits asks first, including '
+      'edits cached for another kind (Codex review round 8)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    store.drafts[WritingKind.outline] = saved(WritingKind.outline, 'Outline');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      pushed: true,
+    );
+    await tester.enterText(find.byKey(const Key('writing-text')), 'Mine');
+    await tester.pump();
+    // The edit is now out of sight, cached for the briefing.
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-leave-stay')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ConferenceWritingScreen), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('writing-leave-discard')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ConferenceWritingScreen), findsNothing);
+    expect(store.drafts[WritingKind.briefing]!.text, 'Old');
+  });
+
+  testWidgets('P3-03 leaving with nothing unsaved does not ask', (
+    tester,
+  ) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Old');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      pushed: true,
+    );
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Leave without saving?'), findsNothing);
+    expect(find.byType(ConferenceWritingScreen), findsNothing);
   });
 
   testWidgets('P3-03 quick switching keeps unsaved edits: only the newest '

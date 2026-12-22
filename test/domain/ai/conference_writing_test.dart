@@ -110,6 +110,22 @@ void main() {
       expect(fitted.sessionIds, ['a']);
       expect(tokens(fitted.lines), lessThanOrEqualTo(60));
       expect(fitted.lines.first, startsWith('[S1] SESSION: A very long'));
+      // The title is cut before the summary, so summary text still reaches
+      // the model (Codex review round 8).
+      expect(fitted.lines.join(' '), contains('zzzz'));
+    });
+
+    test('P3-03 a session cut down to its title alone is not written from '
+        '(Codex review round 8)', () {
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          title: 'A very long session title ' * 40,
+          summary: summaryOf('a', text: 'z' * 3000),
+        ),
+      ], 9);
+      expect(fitted.lines, isEmpty);
+      expect(fitted.sessionIds, isEmpty);
     });
 
     test('P3-03 a large conference is fitted quickly (Codex review round '
@@ -128,10 +144,11 @@ void main() {
       );
     });
 
-    test('P3-03 one session is always kept', () {
+    test('P3-03 one session is kept, shortened, while some of its summary '
+        'fits', () {
       final fitted = fitWritingSources([
         source('a', summary: summaryOf('a', text: 'y' * 2000)),
-      ], 10);
+      ], 20);
       expect(fitted.sessionIds, ['a']);
       expect(fitted.leftOut, 0);
     });

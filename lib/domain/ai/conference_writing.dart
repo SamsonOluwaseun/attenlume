@@ -318,15 +318,20 @@ String writingPrompt(WritingContext context, List<String> lines) {
     leftOut++;
   }
   // One session still too big (a very long title, or a tiny context): cut
-  // its summary, then its title, until it fits or nothing more can go.
+  // its title first, then its summary, until it fits. A session reduced to
+  // its title alone gives the model nothing to write from, so then nothing
+  // is returned and the writer refuses (Codex review round 8).
   if (blocks.length == 1) {
     final b = blocks.single;
+    while (total() > budget && b.header.length > 24) {
+      b.header = '${b.header.substring(0, b.header.length * 2 ~/ 3)}…';
+    }
     while (total() > budget && b.summary.isNotEmpty) {
       final keep = b.summary.length - (total() - budget) * 4 - 4;
       b.summary = keep > 20 ? '${b.summary.substring(0, keep)}…' : '';
     }
-    while (total() > budget && b.header.length > 24) {
-      b.header = '${b.header.substring(0, b.header.length * 2 ~/ 3)}…';
+    if (b.summary.isEmpty && b.items.isEmpty) {
+      return (lines: <String>[], sessionIds: <String>[], leftOut: 0);
     }
   }
   return (
