@@ -112,6 +112,22 @@ void main() {
       expect(fitted.lines.first, startsWith('[S1] SESSION: A very long'));
     });
 
+    test('P3-03 a large conference is fitted quickly (Codex review round '
+        '4)', () {
+      final sources = [
+        for (var i = 0; i < 60; i++)
+          source('s$i', summary: summaryOf('s$i', points: 200, followUps: 50)),
+      ];
+      final watch = Stopwatch()..start();
+      final fitted = fitWritingSources(sources, 1500);
+      watch.stop();
+      expect(watch.elapsedMilliseconds, lessThan(2000));
+      expect(
+        fitted.lines.fold<int>(0, (n, l) => n + (l.length / 4).ceil() + 1),
+        lessThanOrEqualTo(1500),
+      );
+    });
+
     test('P3-03 one session is always kept', () {
       final fitted = fitWritingSources([
         source('a', summary: summaryOf('a', text: 'y' * 2000)),

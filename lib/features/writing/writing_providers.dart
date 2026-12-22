@@ -20,7 +20,7 @@ class WritingMaterial {
     required this.withoutSummary,
     required this.privateLeftOut,
     this.unreadable = 0,
-    this.privateIds = const {},
+    this.listedPublicIds,
   });
 
   final WritingContext context;
@@ -37,9 +37,15 @@ class WritingMaterial {
   /// Summaries that could not be read.
   final int unreadable;
 
-  /// Sessions marked private now. A draft written from one of them before
-  /// it was marked private must not be copied (P3-03).
-  final Set<String> privateIds;
+  /// The public sessions as listed by the loader; null uses the sources.
+  final Set<String>? listedPublicIds;
+
+  /// Sessions that exist now and are not private, with or without a summary
+  /// (defaults to the sources). A draft is shown only when every session it
+  /// used is in here: one marked private since, or deleted after being
+  /// marked private, keeps it hidden (P3-03).
+  Set<String> get publicIds =>
+      listedPublicIds ?? {for (final s in sources) s.activityId};
 }
 
 /// Loads a conference's goals, role and session summaries. Private sessions
@@ -72,13 +78,15 @@ final writingMaterialProvider =
         final store = await ref.read(summaryStoreProvider)();
         final sources = <WritingSource>[];
         var without = 0;
-        final privateIds = <String>{};
+        var private = 0;
+        final publicIds = <String>{};
         var unreadable = 0;
         for (final a in activities) {
           if (a.isPrivate) {
-            privateIds.add(a.id);
+            private++;
             continue;
           }
+          publicIds.add(a.id);
           try {
             final summary = await store.load(a.id);
             if (summary == null) {
@@ -107,8 +115,8 @@ final writingMaterialProvider =
           ),
           sources: sources,
           withoutSummary: without,
-          privateLeftOut: privateIds.length,
-          privateIds: privateIds,
+          privateLeftOut: private,
+          listedPublicIds: publicIds,
           unreadable: unreadable,
         );
       },

@@ -335,7 +335,7 @@ void main() {
       sources: [source('s0')],
       withoutSummary: 0,
       privateLeftOut: 1,
-      privateIds: const {'s1'},
+      listedPublicIds: const {'s0'},
     );
     await pump(
       tester,
@@ -349,6 +349,28 @@ void main() {
     expect(find.byKey(const Key('writing-text')), findsNothing);
     expect(find.byKey(const Key('writing-copy')), findsNothing);
     expect(find.text('Post'), findsNothing);
+  });
+
+  testWidgets('P3-03 a draft stays hidden when a session it used is gone, '
+      'for example deleted after being made private (Codex review round 4)', (
+    tester,
+  ) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Brief');
+    // The draft used s0 and s1; s1 no longer exists at all.
+    final m = WritingMaterial(
+      context: const WritingContext(conferenceName: 'Samlytics'),
+      sources: [source('s0')],
+      withoutSummary: 0,
+      privateLeftOut: 0,
+      listedPublicIds: const {'s0'},
+    );
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: m,
+    );
+    expect(find.byKey(const Key('writing-private')), findsOneWidget);
+    expect(find.text('Brief'), findsNothing);
   });
 
   testWidgets('P3-03 unsaved edits survive switching kind and back (Codex '
@@ -548,6 +570,10 @@ void main() {
     final m = (await container.read(writingMaterialProvider)(conferenceId))!;
     expect(m.sources.map((s) => s.activityId), [open.id]);
     expect(m.privateLeftOut, 1);
+    // Public sessions with or without a summary; never the private one.
+    expect(m.publicIds, hasLength(2));
+    expect(m.publicIds, contains(open.id));
+    expect(m.publicIds, isNot(contains(private.id)));
     expect(m.withoutSummary, 1);
     expect(m.context.goals, ['Top goal', 'Extra goal']);
     expect(m.context.role, 'Speaker');

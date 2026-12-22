@@ -289,7 +289,10 @@ String writingPrompt(WritingContext context, List<String> lines) {
   ];
   int total() => blocks.fold(0, (n, b) => n + b.tokens);
 
-  while (total() > budget) {
+  // Each removal subtracts the item's cached cost from a running total, so
+  // a large conference is not recounted note by note (Codex review).
+  var running = total();
+  while (running > budget) {
     _Block? most;
     for (final b in blocks) {
       if (b.items.isNotEmpty &&
@@ -298,7 +301,7 @@ String writingPrompt(WritingContext context, List<String> lines) {
       }
     }
     if (most == null) break;
-    most.items.removeLast();
+    running -= most.removeLastItem();
   }
   for (final cap in const [400, 200, 100]) {
     if (total() <= budget) break;
@@ -333,7 +336,10 @@ String writingPrompt(WritingContext context, List<String> lines) {
 String _oneLine(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
 
 class _Block {
-  _Block(this.activityId, this.code, this.header, this.summary, this.items);
+  _Block(this.activityId, this.code, this.header, this.summary, this.items)
+    : _itemTokens = [for (final i in items) _lineTokens('$code $i')] {
+    _itemTotal = _itemTokens.fold(0, (n, t) => n + t);
+  }
 
   final String activityId;
 
@@ -342,6 +348,18 @@ class _Block {
   String header;
   String summary;
   final List<String> items;
+  final List<int> _itemTokens;
+  late int _itemTotal;
+
+  static int _lineTokens(String line) => estimateTokens(line) + 1;
+
+  /// Removes the last point or follow-up and returns what it cost.
+  int removeLastItem() {
+    items.removeLast();
+    final cost = _itemTokens.removeLast();
+    _itemTotal -= cost;
+    return cost;
+  }
 
   List<String> get lines => [
     '$code $header',
@@ -349,7 +367,10 @@ class _Block {
     for (final item in items) '$code $item',
   ];
 
-  int get tokens => lines.fold(0, (n, l) => n + estimateTokens(l) + 1);
+  int get tokens =>
+      _lineTokens('$code $header') +
+      (summary.isEmpty ? 0 : _lineTokens('$code SUMMARY: $summary')) +
+      _itemTotal;
 }
 
 final _separator = RegExp(r'^\s*(-{3,}|\*{3,}|_{3,})\s*$');

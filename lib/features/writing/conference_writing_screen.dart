@@ -189,7 +189,8 @@ class _ConferenceWritingScreenState
         context: material.context,
         sources: material.sources,
         onProgress: (p) {
-          if (mounted) setState(() => _progress = p);
+          // A stopped run's late callbacks must not move the new run's bar.
+          if (current()) setState(() => _progress = p);
         },
       );
       if (!current()) return;
@@ -480,16 +481,17 @@ class _ConferenceWritingScreenState
   List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
     final stale =
         d.sourcesFingerprint != writingSourcesFingerprint(_material!.sources);
-    // A session used for this draft has been marked private since: the
-    // draft must not be copied until it is written again without it.
-    final usesPrivate = d.sessionIds.any(_material!.privateIds.contains);
+    // Every session this draft used must still exist and not be private;
+    // otherwise it stays hidden until written again (P3-03).
+    final public = _material!.publicIds;
+    final usesPrivate = d.sessionIds.any((id) => !public.contains(id));
     if (usesPrivate) {
       // The text is withheld, not only the Copy button: an editor would
       // still let it be selected and copied.
       return [
         Text(
-          'This draft uses a session that is now private, so it is hidden. '
-          'Write again to leave that session out.',
+          'This draft uses a session that is now private or was deleted, '
+          'so it is hidden. Write again to leave that session out.',
           key: const Key('writing-private'),
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.error,
