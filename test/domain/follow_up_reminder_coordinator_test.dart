@@ -17,6 +17,9 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
   bool initialized = false;
   final scheduled = <(Activity, bool)>[];
   final cancelled = <String>[];
+  final events = <String>[];
+  final activeScheduledIds = <String>{};
+  Future<void> Function(Activity activity)? onSchedule;
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
 
   @override
@@ -37,18 +40,27 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
     Activity activity, {
     bool requestPermission = false,
   }) async {
+    final hook = onSchedule;
+    if (hook != null) {
+      await hook(activity);
+    }
     scheduled.add((activity, requestPermission));
+    events.add('schedule:${activity.id}');
+    activeScheduledIds.add(activity.id);
     return scheduleResult;
   }
 
   @override
   Future<void> cancel(String activityId) async {
     cancelled.add(activityId);
+    events.add('cancel:$activityId');
+    activeScheduledIds.remove(activityId);
   }
 
   void clearLog() {
     scheduled.clear();
     cancelled.clear();
+    events.clear();
   }
 
   Future<void> dispose() => _taps.close();
@@ -212,4 +224,114 @@ void main() {
       expect(scheduler.scheduled.single.$2, isFalse);
     },
   );
+
+  test('P3-05 FR-ACT-08 rescheduleAllPending does not restore reminders marked done mid-flight', () async {
+    final conf = await t.conference(name: 'Samlytics Conference 2026');
+    final act1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up 1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final act2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up 2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+    );
+
+    final firstStarted = Completer<String>();
+    final releaseFirst = Completer<void>();
+    var pausedOnce = false;
+    scheduler.onSchedule = (activity) async {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        firstStarted.complete(activity.id);
+        await releaseFirst.future;
+      }
+    };
+
+    final rescheduleFuture = coordinator.rescheduleAllPending();
+    final firstId = await firstStarted.future;
+
+    final done1 = coordinator.markDone(act1.id);
+    final done2 = coordinator.markDone(act2.id);
+
+    releaseFirst.complete();
+    await Future.wait([rescheduleFuture, done1, done2]);
+
+    expect(scheduler.activeScheduledIds, isEmpty);
+    final firstScheduleIndex = scheduler.events.indexOf('schedule:$firstId');
+    final firstCancelIndex = scheduler.events.indexOf('cancel:$firstId');
+    expect(firstScheduleIndex, greaterThanOrEqualTo(0));
+    expect(firstCancelIndex, greaterThan(firstScheduleIndex));
+
+    final otherId = firstId == act1.id ? act2.id : act1.id;
+    final otherScheduleIndex = scheduler.events.indexOf('schedule:$otherId');
+    if (otherScheduleIndex >= 0) {
+      final otherCancelIndex = scheduler.events.indexOf('cancel:$otherId');
+      expect(otherCancelIndex, greaterThan(otherScheduleIndex));
+    }
+  });
+
+  test('P3-05 FR-ACT-08 rescheduleAllPending re-reads activity and conference archived state before scheduling', () async {
+    final conf1 = await t.conference(name: 'Samlytics Conference 2026 A');
+    final conf2 = await t.conference(name: 'Samlytics Conference 2026 B');
+    final act1 = await t.activities.create(
+      conferenceId: conf1.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up 1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final act2 = await t.activities.create(
+      conferenceId: conf1.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up 2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 6, 9, 0),
+    );
+    final act3 = await t.activities.create(
+      conferenceId: conf2.id,
+      typeId: builtinTypeId('business_conversation'),
+      followUpText: 'Follow up 3',
+      followUpReminderUtc: DateTime.utc(2026, 11, 7, 9, 0),
+    );
+
+    final firstStarted = Completer<String>();
+    final releaseFirst = Completer<void>();
+    var pausedOnce = false;
+    scheduler.onSchedule = (activity) async {
+      if (!pausedOnce) {
+        pausedOnce = true;
+        firstStarted.complete(activity.id);
+        await releaseFirst.future;
+      }
+    };
+
+    final rescheduleFuture = coordinator.rescheduleAllPending();
+    final firstId = await firstStarted.future;
+
+    // Determine the other two activities deterministically regardless of
+    // SQLite row order: delete one and archive the other's conference while
+    // rescheduleAllPending is waiting on the first schedule call.
+    final remaining = [act1, act2, act3].where((a) => a.id != firstId).toList();
+    final toDelete = remaining.firstWhere((a) => a.conferenceId == conf1.id);
+    final toArchive = remaining.firstWhere((a) => a.id != toDelete.id);
+
+    await t.activities.delete(toDelete.id);
+    await t.conferences.archive(toArchive.conferenceId);
+    final deleteFuture = coordinator.onActivityDeleted(toDelete.id);
+    final archiveFuture = coordinator.onConferenceArchived(
+      toArchive.conferenceId,
+    );
+
+    releaseFirst.complete();
+    final count = await rescheduleFuture;
+    await Future.wait([deleteFuture, archiveFuture]);
+
+    expect(count, 1);
+    expect(scheduler.scheduled.map((e) => e.$1.id), [firstId]);
+    expect(scheduler.events.contains('schedule:${toDelete.id}'), isFalse);
+    expect(scheduler.events.contains('schedule:${toArchive.id}'), isFalse);
+    expect(scheduler.activeScheduledIds, {firstId});
+  });
 }

@@ -25,6 +25,8 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   LocalFollowUpReminderScheduler({
     FlutterLocalNotificationsPlugin? plugin,
     this.timezoneService = const DeviceTimezoneService(),
+    this._permissionCheck,
+    this._clock,
   }) : _plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   static const channelId = 'attenlume_follow_up_reminders';
@@ -34,6 +36,9 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   final FlutterLocalNotificationsPlugin _plugin;
   final DeviceTimezoneService timezoneService;
+  final Future<bool> Function({required bool requestPermission})?
+  _permissionCheck;
+  final DateTime Function()? _clock;
 
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
   bool _initialized = false;
@@ -148,6 +153,10 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   }
 
   Future<bool> _ensurePermission({required bool requestPermission}) async {
+    final override = _permissionCheck;
+    if (override != null) {
+      return await override(requestPermission: requestPermission);
+    }
     if (Platform.isAndroid) {
       final android = _plugin
           .resolvePlatformSpecificImplementation<
@@ -197,10 +206,19 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       final permitted = await _ensurePermission(
         requestPermission: requestPermission,
       );
-      if (!permitted) return ReminderScheduleStatus.permissionDenied;
+      if (!permitted) {
+        // Cancel any previously scheduled notification so disabling
+        // notifications cannot leave an older alarm at the stale time.
+        await cancel(activity.id);
+        return ReminderScheduleStatus.permissionDenied;
+      }
 
       final scheduledDate = tz.TZDateTime.from(reminderUtc.toUtc(), tz.local);
-      if (!scheduledDate.isAfter(tz.TZDateTime.now(tz.local))) {
+      final now = _clock != null
+          ? tz.TZDateTime.from(_clock().toUtc(), tz.local)
+          : tz.TZDateTime.now(tz.local);
+      if (!scheduledDate.isAfter(now)) {
+        await cancel(activity.id);
         return ReminderScheduleStatus.scheduled;
       }
 

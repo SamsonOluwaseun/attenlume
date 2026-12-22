@@ -3,6 +3,8 @@
 /// start (P3-05, FR-ACT-08).
 library;
 
+import 'dart:async';
+
 import '../../data/repositories/activity_repository.dart';
 import '../../data/repositories/conference_repository.dart';
 import '../../data/repositories/repository_support.dart';
@@ -23,6 +25,22 @@ class FollowUpReminderCoordinator {
   final FollowUpReminderScheduler scheduler;
   final UtcClock clock;
 
+  Future<void> _pending = Future<void>.value();
+
+  Future<T> _synchronized<T>(Future<T> Function() action) {
+    final previous = _pending;
+    final completer = Completer<void>();
+    _pending = completer.future;
+    return () async {
+      await previous;
+      try {
+        return await action();
+      } finally {
+        completer.complete();
+      }
+    }();
+  }
+
   bool _shouldSchedule(Activity activity, {required bool conferenceArchived}) {
     if (conferenceArchived) return false;
     if (activity.followUpDone) return false;
@@ -38,114 +56,132 @@ class FollowUpReminderCoordinator {
   Future<ReminderScheduleStatus> setReminder(
     String activityId,
     DateTime reminderUtc,
-  ) async {
+  ) => _synchronized(() async {
     await activities.setFollowUpReminder(activityId, reminderUtc.toUtc());
     final activity = await activities.get(activityId);
     if (activity == null) return ReminderScheduleStatus.scheduled;
     final conference = await conferences.get(activity.conferenceId);
-    if (_shouldSchedule(
-      activity,
-      conferenceArchived: conference?.isArchived ?? false,
-    )) {
+    if (conference != null &&
+        _shouldSchedule(activity, conferenceArchived: conference.isArchived)) {
       return scheduler.schedule(activity, requestPermission: true);
     }
     await scheduler.cancel(activityId);
     return ReminderScheduleStatus.scheduled;
-  }
+  });
 
   /// Removes the saved reminder time and cancels any scheduled notification.
-  Future<void> removeReminder(String activityId) async {
+  Future<void> removeReminder(String activityId) => _synchronized(() async {
     await activities.setFollowUpReminder(activityId, null);
     await scheduler.cancel(activityId);
-  }
+  });
 
   /// Marks [activityId]'s follow-up done (cancelling its reminder) or reopens
   /// it (rescheduling without prompting if the reminder is still in the future).
-  Future<void> markDone(String activityId, {bool done = true}) async {
-    await activities.markFollowUpDone(activityId, done: done);
-    if (done) {
-      await scheduler.cancel(activityId);
-      return;
-    }
-    final activity = await activities.get(activityId);
-    if (activity == null) return;
-    final conference = await conferences.get(activity.conferenceId);
-    if (_shouldSchedule(
-      activity,
-      conferenceArchived: conference?.isArchived ?? false,
-    )) {
-      await scheduler.schedule(activity, requestPermission: false);
-    }
-  }
+  Future<void> markDone(String activityId, {bool done = true}) =>
+      _synchronized(() async {
+        await activities.markFollowUpDone(activityId, done: done);
+        if (done) {
+          await scheduler.cancel(activityId);
+          return;
+        }
+        final activity = await activities.get(activityId);
+        if (activity == null) return;
+        final conference = await conferences.get(activity.conferenceId);
+        if (conference != null &&
+            _shouldSchedule(
+              activity,
+              conferenceArchived: conference.isArchived,
+            )) {
+          await scheduler.schedule(activity, requestPermission: false);
+        }
+      });
 
   /// Syncs scheduling for an activity after it has been created or edited.
   Future<ReminderScheduleStatus?> syncActivityAfterEdit(
     Activity activity, {
     bool requestPermission = false,
-  }) async {
-    final conference = await conferences.get(activity.conferenceId);
-    if (_shouldSchedule(
-      activity,
-      conferenceArchived: conference?.isArchived ?? false,
-    )) {
-      return scheduler.schedule(activity, requestPermission: requestPermission);
+  }) => _synchronized(() async {
+    final current = await activities.get(activity.id);
+    if (current == null) {
+      await scheduler.cancel(activity.id);
+      return null;
     }
-    await scheduler.cancel(activity.id);
+    final conference = await conferences.get(current.conferenceId);
+    if (conference != null &&
+        _shouldSchedule(current, conferenceArchived: conference.isArchived)) {
+      return scheduler.schedule(current, requestPermission: requestPermission);
+    }
+    await scheduler.cancel(current.id);
     return null;
-  }
+  });
 
   /// Cancels the reminder for a deleted activity.
   Future<void> onActivityDeleted(String activityId) =>
-      scheduler.cancel(activityId);
+      _synchronized(() => scheduler.cancel(activityId));
 
   /// Cancels reminders for every deleted activity ID in a conference.
-  Future<void> onConferenceDeleted(Iterable<String> activityIds) async {
-    for (final id in activityIds) {
-      await scheduler.cancel(id);
-    }
-  }
+  Future<void> onConferenceDeleted(Iterable<String> activityIds) =>
+      _synchronized(() async {
+        for (final id in activityIds) {
+          await scheduler.cancel(id);
+        }
+      });
 
   /// Cancels all reminders belonging to an archived conference.
-  Future<void> onConferenceArchived(String conferenceId) async {
-    final items = await activities.listWithFollowUpReminderForConference(
-      conferenceId,
-    );
-    for (final item in items) {
-      await scheduler.cancel(item.id);
-    }
-  }
+  Future<void> onConferenceArchived(String conferenceId) =>
+      _synchronized(() async {
+        final items = await activities.listWithFollowUpReminderForConference(
+          conferenceId,
+        );
+        for (final item in items) {
+          await scheduler.cancel(item.id);
+        }
+      });
 
   /// Reschedules future, not-done reminders for a restored/unarchived or
   /// freshly imported conference without prompting for permission.
-  Future<void> onConferenceRestored(String conferenceId) async {
-    final items = await activities.listWithFollowUpReminderForConference(
-      conferenceId,
-    );
-    final now = clock().toUtc();
-    for (final item in items) {
-      if (!item.followUpDone &&
-          hasFollowUpAction(item) &&
-          item.followUpReminderUtc != null &&
-          item.followUpReminderUtc!.toUtc().isAfter(now)) {
-        await scheduler.schedule(item, requestPermission: false);
-      }
-    }
-  }
+  Future<void> onConferenceRestored(String conferenceId) =>
+      _synchronized(() async {
+        final conference = await conferences.get(conferenceId);
+        if (conference == null || conference.isArchived) return;
+        final items = await activities.listWithFollowUpReminderForConference(
+          conferenceId,
+        );
+        for (final item in items) {
+          final current = await activities.get(item.id);
+          if (current == null) continue;
+          final currentConference = await conferences.get(current.conferenceId);
+          if (currentConference == null ||
+              !_shouldSchedule(
+                current,
+                conferenceArchived: currentConference.isArchived,
+              )) {
+            continue;
+          }
+          await scheduler.schedule(current, requestPermission: false);
+        }
+      });
 
   /// Reschedules every future, not-done reminder across all non-archived
   /// conferences at app start without prompting for permission.
-  Future<int> rescheduleAllPending() async {
+  Future<int> rescheduleAllPending() => _synchronized(() async {
     await scheduler.initialize();
     final pending = await activities.listPendingReminders();
-    final now = clock().toUtc();
     var count = 0;
     for (final item in pending) {
-      final reminder = item.followUpReminderUtc;
-      if (reminder != null && reminder.toUtc().isAfter(now)) {
-        await scheduler.schedule(item, requestPermission: false);
-        count++;
+      final current = await activities.get(item.id);
+      if (current == null) continue;
+      final conference = await conferences.get(current.conferenceId);
+      if (conference == null ||
+          !_shouldSchedule(
+            current,
+            conferenceArchived: conference.isArchived,
+          )) {
+        continue;
       }
+      await scheduler.schedule(current, requestPermission: false);
+      count++;
     }
     return count;
-  }
+  });
 }
