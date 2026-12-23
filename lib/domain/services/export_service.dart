@@ -521,7 +521,12 @@ class ExportService {
     final trimmedAway = <String, List<CutRange>>{};
     // Transcripts read for the export, reused to check drafts so nothing
     // is read twice (Codex review round 56). Absent when the read failed.
+    // Kept only for sessions a saved draft used, so an export without
+    // drafts holds no more in memory than before (Codex review round 57).
     final readTranscripts = <String, List<TranscriptDocument>>{};
+    final draftSessions = request.content.text
+        ? await _draftSessionIds(conference.id)
+        : const <String>{};
     // Segments a trimmed copy replaces, whose speech must end inside the
     // recording to be exported (Codex review round 54).
     final trimmedSegments = <String, Set<String>>{};
@@ -823,7 +828,7 @@ class ExportService {
           documents: await _savedTranscripts(
             store,
             a.id,
-            into: readTranscripts,
+            into: draftSessions.contains(a.id) ? readTranscripts : null,
           ),
         );
       }
@@ -1191,6 +1196,28 @@ class ExportService {
   /// The activity's readable saved transcripts. One that cannot be read
   /// is left out rather than stopping the export; the transcript screen
   /// reports it (FR-TRN-08).
+  /// The sessions the conference's saved drafts used; empty when there are
+  /// none or they cannot be read (the drafts are then checked or skipped
+  /// later as usual).
+  Future<Set<String>> _draftSessionIds(String conferenceId) async {
+    final ids = <String>{};
+    final open = writingStore;
+    if (open == null) return ids;
+    try {
+      final store = await open();
+      for (final kind in WritingKind.values) {
+        try {
+          ids.addAll((await store.load(conferenceId, kind))?.sessionIds ?? []);
+        } on Object {
+          // Unreadable: left out of the export later.
+        }
+      }
+    } on Object {
+      // No drafts to export.
+    }
+    return ids;
+  }
+
   Future<List<TranscriptDocument>> _savedTranscripts(
     TranscriptStore store,
     String activityId, {
