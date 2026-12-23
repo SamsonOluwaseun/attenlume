@@ -94,10 +94,14 @@ class WritingMaterial {
   /// True when [draft] may hold material its sessions no longer have, for
   /// example speech cut since: a session it used has changed, or the draft
   /// did not record what it was written from. Exports leave it out.
+  ///
+  /// Decided as exports decide it: from the draft's recorded fingerprints
+  /// against each session now. Whether the saved summary is up to date
+  /// only counts when the sessions were not checked (Codex review round
+  /// 39).
   bool draftMayBeOutdated(WritingDraft draft) {
-    if (draft.sessionIds.any(outOfDateIds.contains)) return true;
     final now = currentFingerprints;
-    if (now == null) return false;
+    if (now == null) return draft.sessionIds.any(outOfDateIds.contains);
     final recorded = draft.materialFingerprints;
     if (recorded == null) return true;
     return draft.sessionIds.any(

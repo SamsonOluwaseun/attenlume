@@ -402,6 +402,31 @@ void main() {
     );
   });
 
+  test('P3-03 a draft matching its sessions now is not called out of date, '
+      'even if a summary is, as in exports (Codex review round 39)', () {
+    const m = WritingMaterial(
+      context: WritingContext(conferenceName: 'Samlytics'),
+      sources: [],
+      withoutSummary: 0,
+      privateLeftOut: 0,
+      outOfDateIds: {'s0'},
+      currentFingerprints: {'s0': 'a'},
+    );
+    WritingDraft draft(Map<String, String> prints) => WritingDraft(
+      conferenceId: conferenceId,
+      kind: WritingKind.briefing,
+      modelId: 'gemma',
+      createdAt: DateTime.utc(2026, 12, 22),
+      text: 'Text',
+      sourcesFingerprint: 'fp',
+      sessionIds: const ['s0'],
+      privateSessionIds: const [],
+      materialFingerprints: prints,
+    );
+    expect(m.draftMayBeOutdated(draft(const {'s0': 'a'})), isFalse);
+    expect(m.draftMayBeOutdated(draft(const {'s0': 'old'})), isTrue);
+  });
+
   testWidgets('P3-03 a draft keeps its changed-session warning after the '
       'summary is made again (Codex review round 35)', (tester) async {
     WritingDraft withPrints(WritingKind kind, Map<String, String>? prints) =>
