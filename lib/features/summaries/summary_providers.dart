@@ -187,17 +187,21 @@ final summaryTranscriptsProvider =
                   .listDocuments(activityId: activityId),
     );
 
-/// Looks up many sessions' saved transcripts with one scan of the
-/// transcript folders, made on the first lookup (Codex review round 42).
-/// Each call gives a fresh index, so one screen load sees one snapshot.
+/// Looks up the saved transcripts of the given sessions (one conference's)
+/// with one scan, made on the first lookup, that opens only their folders
+/// (Codex review rounds 42 and 43). Each call gives a fresh index, so one
+/// screen load sees one snapshot.
 final summaryTranscriptIndexProvider =
     Provider<
-      Future<List<TranscriptDocument>> Function(String activityId) Function()
+      Future<List<TranscriptDocument>> Function(String activityId) Function(
+        Set<String> activityIds,
+      )
     >(
       (ref) =>
-          () => transcriptIndex(
+          (activityIds) => transcriptIndex(
             () async =>
-                TranscriptStore(await appDataDirectory()).listDocuments(),
+                TranscriptStore(await appDataDirectory())
+                    .listDocuments(activityIds: activityIds),
           ),
     );
 

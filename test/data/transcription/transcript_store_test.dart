@@ -21,6 +21,27 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
+  test('P3-03 a scan limited to some sessions opens only their folders '
+      '(Codex review round 43)', () async {
+    await store.saveOriginal(sampleDocument());
+    final other = Directory('${root.path}/transcripts-v1/activity-2')
+      ..createSync(recursive: true);
+    File('${other.path}/segment-9.json').writeAsStringSync('not json');
+    expect(
+      (await store.inspectDocuments()).keys,
+      contains('activity-2/segment-9'),
+    );
+    final scoped = await store.inspectDocuments(activityIds: {'activity-1'});
+    expect(scoped.keys, ['activity-1/segment-1']);
+    expect(
+      (await store.listDocuments(activityIds: {'activity-1'}))
+          .single
+          .activityId,
+      'activity-1',
+    );
+    expect(await store.listDocuments(activityIds: {}), isEmpty);
+  });
+
   test(
     'FR-TRN-08 completed original and edits persist through store recreation',
     () async {

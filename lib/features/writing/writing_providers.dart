@@ -204,7 +204,9 @@ final writingMaterialProvider =
         final media = ref.read(mediaAssetRepositoryProvider);
         final cuts = ref.read(cutRangeRepositoryProvider);
         // One scan of the transcript folders for the whole conference.
-        final transcripts = ref.read(summaryTranscriptIndexProvider)();
+        final transcripts = ref.read(summaryTranscriptIndexProvider)({
+          for (final a in activities) a.id,
+        });
         var without = 0;
         var privateWithout = 0;
         var private = 0;

@@ -128,17 +128,24 @@ class TranscriptStore {
 
   /// Discovers completed local records after restart. For diagnostics, use
   /// [inspectDocuments], which retains corrupt/unavailable entries as states.
-  Future<List<TranscriptDocument>> listDocuments({String? activityId}) async =>
-      [
-        for (final result in (await inspectDocuments(
-          activityId: activityId,
-        )).values)
-          if (result.state == TranscriptLoadState.ready) result.document!,
-      ];
+  ///
+  /// [activityIds] limits the scan to those sessions: other sessions'
+  /// folders are not opened (P3-03).
+  Future<List<TranscriptDocument>> listDocuments({
+    String? activityId,
+    Set<String>? activityIds,
+  }) async => [
+    for (final result in (await inspectDocuments(
+      activityId: activityId,
+      activityIds: activityIds,
+    )).values)
+      if (result.state == TranscriptLoadState.ready) result.document!,
+  ];
 
   /// Keys are safe activity/segment identifiers; temporary files are ignored.
   Future<Map<String, TranscriptLoadResult>> inspectDocuments({
     String? activityId,
+    Set<String>? activityIds,
   }) async {
     if (activityId != null) validateTranscriptId(activityId);
     await _checkPath(_file(activityId ?? 'scan', 'scan'));
@@ -157,6 +164,7 @@ class TranscriptStore {
         continue;
       }
       if (activityId != null && activityId != id) continue;
+      if (activityIds != null && !activityIds.contains(id)) continue;
       // A session deleted in this app run is skipped, and one deleted while
       // this scan runs is not an error for the others [P1-61].
       if (_deleted.contains(_folderKey(_file(id, 'scan')))) continue;

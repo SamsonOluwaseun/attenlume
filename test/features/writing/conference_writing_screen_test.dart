@@ -507,7 +507,7 @@ void main() {
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptIndexProvider.overrideWithValue(
-          () =>
+          (_) =>
               (_) async => const [],
         ),
       ],
@@ -537,7 +537,7 @@ void main() {
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptIndexProvider.overrideWithValue(
-          () => (id) async {
+          (_) => (id) async {
             onTranscripts?.call(id);
             if (failing.contains(id)) {
               throw const FileSystemException('Transcripts unreadable');
@@ -696,7 +696,7 @@ void main() {
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptIndexProvider.overrideWithValue(
-          () =>
+          (_) =>
               (_) async => const [],
         ),
       ],
@@ -1450,7 +1450,7 @@ void main() {
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptIndexProvider.overrideWithValue(
-          () =>
+          (_) =>
               (_) async => const [],
         ),
       ],
@@ -1518,7 +1518,7 @@ void main() {
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptIndexProvider.overrideWithValue(
-          () =>
+          (_) =>
               (_) async => const [],
         ),
       ],
