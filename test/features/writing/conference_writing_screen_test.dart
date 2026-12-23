@@ -576,6 +576,7 @@ void main() {
     ActivityRepository activities,
     SummaryStore summaries, {
     void Function(String id)? onTranscripts,
+    void Function(Set<String> ids)? onIndex,
     Set<String> failing = const {},
   }) async {
     final container = ProviderContainer(
@@ -588,15 +589,16 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptIndexProvider.overrideWithValue(
-          (_) => (id) async {
+        summaryTranscriptIndexProvider.overrideWithValue((ids) {
+          onIndex?.call(ids);
+          return (id) async {
             onTranscripts?.call(id);
             if (failing.contains(id)) {
               throw const FileSystemException('Transcripts unreadable');
             }
             return const [];
-          },
-        ),
+          };
+        }),
       ],
     );
     addTearDown(container.dispose);
@@ -710,12 +712,17 @@ void main() {
       privateSessionIds: const [],
     );
     final read = <String>[];
+    Set<String>? indexed;
     final m = await loadMaterial(
       activities,
       summaries,
       onTranscripts: read.add,
+      onIndex: (ids) => indexed = ids,
     );
     expect(read, unorderedEquals([summarised.id, inDraft.id]));
+    // The one transcript scan covers only those sessions, so an unrelated
+    // session's transcripts are never opened (Codex review round 55).
+    expect(indexed, {summarised.id, inDraft.id});
     expect(read, isNot(contains(untouched.id)));
     expect(m.currentFingerprints!.keys, unorderedEquals(read));
   });

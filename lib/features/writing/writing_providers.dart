@@ -203,10 +203,6 @@ final writingMaterialProvider =
         final notesPrivateNowIds = <String>{};
         final media = ref.read(mediaAssetRepositoryProvider);
         final cuts = ref.read(cutRangeRepositoryProvider);
-        // One scan of the transcript folders for the whole conference.
-        final transcripts = ref.read(summaryTranscriptIndexProvider)({
-          for (final a in activities) a.id,
-        });
         var without = 0;
         var privateWithout = 0;
         var private = 0;
@@ -235,19 +231,30 @@ final writingMaterialProvider =
           checkAll = true;
         }
         if (checkAll) referenced.addAll([for (final a in activities) a.id]);
+        // Summaries first, so transcripts are read only for sessions with
+        // a summary or used by a draft (Codex review round 55).
+        final summaries = <String, SessionSummary?>{};
+        final summaryFailed = <String>{};
+        for (final a in activities) {
+          try {
+            summaries[a.id] = await store.load(a.id);
+          } on Object {
+            summaryFailed.add(a.id);
+          }
+        }
+        // One scan of the transcript folders, for those sessions only.
+        final transcripts = ref.read(summaryTranscriptIndexProvider)({
+          for (final a in activities)
+            if (summaries[a.id] != null || referenced.contains(a.id)) a.id,
+        });
         for (final a in activities) {
           if (a.isPrivate) {
             private++;
           } else {
             publicIds.add(a.id);
           }
-          SessionSummary? summary;
-          var summaryFailed = false;
-          try {
-            summary = await store.load(a.id);
-          } on Object {
-            summaryFailed = true;
-          }
+          final summary = summaries[a.id];
+          final failed = summaryFailed.contains(a.id);
           // The session's material now, read only for sessions with a
           // summary or used by a saved draft, so a large conference with
           // none opens quickly (Codex review round 37).
@@ -278,7 +285,7 @@ final writingMaterialProvider =
               notesPrivateNowIds.add(a.id);
             }
           }
-          if (summaryFailed) {
+          if (failed) {
             if (a.isPrivate) {
               privateUnreadable++;
             } else {
