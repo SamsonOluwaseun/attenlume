@@ -15,6 +15,7 @@ import 'package:attenlume/domain/ai/session_summary.dart';
 import 'package:attenlume/domain/ai/text_generation_engine.dart';
 import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/enums.dart';
+import 'package:attenlume/domain/services/private_notes.dart';
 import 'package:attenlume/domain/services/session_material_source.dart';
 import 'package:attenlume/features/summaries/summary_providers.dart';
 import 'package:attenlume/features/writing/conference_writing_screen.dart';
@@ -489,6 +490,101 @@ void main() {
     for (final kind in WritingKind.values) {
       expect(m.sourcesFor(kind).map((s) => s.activityId), [kept.id]);
     }
+  });
+
+  Future<WritingMaterial> loadMaterial(
+    ActivityRepository activities,
+    SummaryStore summaries, {
+    void Function(String id)? onTranscripts,
+  }) async {
+    final container = ProviderContainer(
+      overrides: [
+        conferenceRepositoryProvider.overrideWithValue(conferences),
+        activityRepositoryProvider.overrideWithValue(activities),
+        summaryStoreProvider.overrideWithValue(() async => summaries),
+        writingStoreProvider.overrideWithValue(() async => store),
+        mediaAssetRepositoryProvider.overrideWithValue(
+          MediaAssetRepository(db),
+        ),
+        cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
+        summaryTranscriptsProvider.overrideWithValue((id) async {
+          onTranscripts?.call(id);
+          return const [];
+        }),
+      ],
+    );
+    addTearDown(container.dispose);
+    return (await container.read(writingMaterialProvider)(conferenceId))!;
+  }
+
+  test('P3-03 material: notes made private after a clean summary keep '
+      'public drafts hidden (Codex review round 37)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final session = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(await freshSummary(session));
+    await activities.update(
+      session.id,
+      ActivitiesCompanion(
+        notesMd: Value(formatQuickThought('My view.', isPrivate: true)),
+      ),
+    );
+    final m = await loadMaterial(activities, summaries);
+    expect(m.privateNoteIds, isEmpty);
+    expect(m.notesPrivateNowIds, {session.id});
+    expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
+    expect(m.privateIds, contains(session.id));
+  });
+
+  test('P3-03 material: sessions are only read when they have a summary or '
+      'a saved draft used them (Codex review round 37)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final summarised = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final inDraft = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final untouched = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(await freshSummary(summarised));
+    store.drafts[WritingKind.blog] = WritingDraft(
+      conferenceId: conferenceId,
+      kind: WritingKind.blog,
+      modelId: 'gemma',
+      createdAt: DateTime.utc(2026, 12, 22),
+      text: 'Blog',
+      sourcesFingerprint: 'fp',
+      sessionIds: [inDraft.id],
+      privateSessionIds: const [],
+    );
+    final read = <String>[];
+    final m = await loadMaterial(
+      activities,
+      summaries,
+      onTranscripts: read.add,
+    );
+    expect(read, unorderedEquals([summarised.id, inDraft.id]));
+    expect(read, isNot(contains(untouched.id)));
+    expect(m.currentFingerprints!.keys, unorderedEquals(read));
   });
 
   test('P3-03 material: a summary with private thoughts keeps the session '

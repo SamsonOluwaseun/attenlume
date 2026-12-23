@@ -4,6 +4,7 @@ import '../../data/ai/writing_store.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/ai/conference_writing.dart';
 import '../../domain/ai/session_material.dart';
+import '../../domain/ai/session_summary.dart';
 import '../../domain/models/enums.dart';
 import '../../domain/services/session_material_source.dart';
 import '../capture/recording_providers.dart';
@@ -31,6 +32,7 @@ class WritingMaterial {
     this.unreadableIds = const {},
     this.outOfDateIds = const {},
     this.currentFingerprints,
+    this.notesPrivateNowIds = const {},
   });
 
   final WritingContext context;
@@ -84,6 +86,11 @@ class WritingMaterial {
   /// written from material that has changed since (Codex review round 35).
   final Map<String, String>? currentFingerprints;
 
+  /// Sessions not marked private whose notes or bookmarks hold private
+  /// thoughts now, whatever their saved summary says. Drafts using them
+  /// count as private (Codex review round 37).
+  final Set<String> notesPrivateNowIds;
+
   /// True when [draft] may hold material its sessions no longer have, for
   /// example speech cut since: a session it used has changed, or the draft
   /// did not record what it was written from. Exports leave it out.
@@ -115,6 +122,7 @@ class WritingMaterial {
       for (final id in listed)
         if (!public.contains(id) ||
             privateNoteIds.contains(id) ||
+            notesPrivateNowIds.contains(id) ||
             unreadableIds.contains(id))
           id,
     };
@@ -125,7 +133,10 @@ class WritingMaterial {
   /// every session it used is still in here.
   Set<String> allowedIdsFor(WritingKind kind) => kind.allowsPrivate
       ? {...publicIds, ...privateIds}
-      : publicIds.difference(privateNoteIds).difference(unreadableIds);
+      : publicIds
+            .difference(privateNoteIds)
+            .difference(notesPrivateNowIds)
+            .difference(unreadableIds);
 
   /// The summaries [kind] is written from, in conference order.
   List<WritingSource> sourcesFor(WritingKind kind) {
@@ -185,6 +196,7 @@ final writingMaterialProvider =
         final unreadableIds = <String>{};
         final outOfDateIds = <String>{};
         final currentFingerprints = <String, String>{};
+        final notesPrivateNowIds = <String>{};
         final media = ref.read(mediaAssetRepositoryProvider);
         final cuts = ref.read(cutRangeRepositoryProvider);
         final transcripts = ref.read(summaryTranscriptsProvider);
@@ -194,57 +206,89 @@ final writingMaterialProvider =
         final publicIds = <String>{};
         var unreadable = 0;
         var privateUnreadable = 0;
+        // Sessions a saved draft used: their material is checked even
+        // without a summary, so an old draft can be judged (round 37).
+        final referenced = <String>{};
+        try {
+          final drafts = await ref.read(writingStoreProvider)();
+          for (final kind in WritingKind.values) {
+            try {
+              final draft = await drafts.load(conferenceId, kind);
+              if (draft != null) referenced.addAll(draft.sessionIds);
+            } on Object {
+              // An unreadable draft is reported by the screen.
+            }
+          }
+        } on Object {
+          // No drafts to check.
+        }
         for (final a in activities) {
           if (a.isPrivate) {
             private++;
           } else {
             publicIds.add(a.id);
           }
-          final current = await _fingerprint(
-            () => currentSessionMaterial(
-              a,
-              media: media,
-              cuts: cuts,
-              transcripts: transcripts,
-            ),
-          );
-          if (current != null) currentFingerprints[a.id] = current;
+          SessionSummary? summary;
+          var summaryFailed = false;
           try {
-            final summary = await store.load(a.id);
-            if (summary == null) {
-              if (a.isPrivate) {
-                privateWithout++;
-              } else {
-                without++;
-              }
-            } else {
-              // A summary of a public session may still repeat its private
-              // thoughts or reflections; one saved before that was
-              // recorded may too (Codex review round 29). This holds even
-              // when it is out of date, so older drafts stay hidden (round
-              // 34).
-              final private = a.isPrivate || summary.mayHavePrivateNotes;
-              if (!a.isPrivate && private) privateNoteIds.add(a.id);
-              if (current != summary.materialFingerprint) {
-                outOfDateIds.add(a.id);
-                continue;
-              }
-              (private ? privateSources : sources).add(
-                WritingSource(
-                  activityId: a.id,
-                  title: a.title,
-                  summary: summary,
-                  isPrivate: private,
-                ),
-              );
-            }
+            summary = await store.load(a.id);
           } on Object {
+            summaryFailed = true;
+          }
+          // The session's material now, read only for sessions with a
+          // summary or used by a saved draft, so a large conference with
+          // none opens quickly (Codex review round 37).
+          SessionMaterial? material;
+          if (summary != null || referenced.contains(a.id)) {
+            material = await _material(
+              () => currentSessionMaterial(
+                a,
+                media: media,
+                cuts: cuts,
+                transcripts: transcripts,
+              ),
+            );
+          }
+          if (material != null) {
+            currentFingerprints[a.id] = material.fingerprint;
+            // Notes made private since a draft was written keep that draft
+            // hidden from the public kinds (Codex review round 37).
+            if (!a.isPrivate && material.hasPrivateNotes) {
+              notesPrivateNowIds.add(a.id);
+            }
+          }
+          if (summaryFailed) {
             if (a.isPrivate) {
               privateUnreadable++;
             } else {
               unreadable++;
               unreadableIds.add(a.id);
             }
+          } else if (summary == null) {
+            if (a.isPrivate) {
+              privateWithout++;
+            } else {
+              without++;
+            }
+          } else {
+            // A summary of a public session may still repeat its private
+            // thoughts or reflections; one saved before that was recorded
+            // may too (Codex review round 29). This holds even when it is
+            // out of date, so older drafts stay hidden (round 34).
+            final private = a.isPrivate || summary.mayHavePrivateNotes;
+            if (!a.isPrivate && private) privateNoteIds.add(a.id);
+            if (material?.fingerprint != summary.materialFingerprint) {
+              outOfDateIds.add(a.id);
+              continue;
+            }
+            (private ? privateSources : sources).add(
+              WritingSource(
+                activityId: a.id,
+                title: a.title,
+                summary: summary,
+                isPrivate: private,
+              ),
+            );
           }
         }
         return WritingMaterial(
@@ -269,17 +313,18 @@ final writingMaterialProvider =
           unreadableIds: unreadableIds,
           outOfDateIds: outOfDateIds,
           currentFingerprints: currentFingerprints,
+          notesPrivateNowIds: notesPrivateNowIds,
         );
       },
     );
 
-/// The session's material fingerprint now, or null when the material
-/// cannot be read (then no summary counts as current).
-Future<String?> _fingerprint(
+/// The session's material now, or null when it cannot be read (then no
+/// summary counts as current).
+Future<SessionMaterial?> _material(
   Future<SessionMaterial> Function() material,
 ) async {
   try {
-    return (await material()).fingerprint;
+    return await material();
   } on Object {
     return null;
   }
