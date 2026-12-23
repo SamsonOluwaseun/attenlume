@@ -96,9 +96,12 @@ class ConferenceWriter {
     var allowance = share;
     var bounded = fitWritingContext(context, allowance);
     for (var attempt = 0; attempt < 4 && bounded.goals.isNotEmpty; attempt++) {
-      final real = await _countOne(writingPrompt(bounded, const []));
+      final goalsPrompt = writingPrompt(bounded, const []);
+      // Without the tokenizer, the byte bound the request is checked with
+      // sizes the goals too (Codex review round 63).
+      final real = await _countOne(goalsPrompt) ?? _cautiousTokens(goalsPrompt);
       _checkCancelled();
-      if (real == null || real <= share) break;
+      if (real <= share) break;
       final estimated = estimateTokens(writingPrompt(bounded, const []));
       allowance = (estimated * share / real * 0.9).floor();
       bounded = fitWritingContext(context, allowance);

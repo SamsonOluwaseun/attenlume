@@ -468,6 +468,10 @@ String writingPrompt(WritingContext context, List<String> lines) {
   if (blocks.isEmpty) {
     return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut);
   }
+  // Every session still in the running, in conference order, so another
+  // can be tried if the one kept cannot be cut to fit (round 63).
+  final candidates = [...blocks];
+  final leftOutBefore = leftOut;
   // A session too big to fit on its own goes first, so it cannot push out
   // sessions that would fit (Codex review round 17). One always stays.
   if (total() > budget) {
@@ -518,8 +522,8 @@ String writingPrompt(WritingContext context, List<String> lines) {
   // its title first, then its summary, until it fits. A session reduced to
   // its title alone gives the model nothing to write from, so then nothing
   // is returned and the writer refuses (Codex review round 8).
-  if (blocks.length == 1) {
-    final b = blocks.single;
+  // Cuts the lone session [b] to fit; false when nothing usable is left.
+  bool shrinkAlone(_Block b) {
     while (total() > budget && b.header.length > 24) {
       b.header = '${b.header.substring(0, b.header.length * 2 ~/ 3)}…';
     }
@@ -551,8 +555,30 @@ String writingPrompt(WritingContext context, List<String> lines) {
         b.removeLastItem();
       }
     }
-    if (empty(b)) {
-      return (lines: <String>[], sessionIds: <String>[], leftOut: leftOut + 1);
+    return !empty(b);
+  }
+
+  if (blocks.length == 1) {
+    // The kept session first, then the others in conference order: one
+    // that cannot be cut to fit does not stop another that can (Codex
+    // review round 63).
+    final first = blocks.single;
+    for (final b in [first, ...candidates.where((c) => c != first)]) {
+      blocks
+        ..clear()
+        ..add(b);
+      if (shrinkAlone(b)) {
+        leftOut = leftOutBefore + candidates.length - 1;
+        break;
+      }
+      blocks.clear();
+    }
+    if (blocks.isEmpty) {
+      return (
+        lines: <String>[],
+        sessionIds: <String>[],
+        leftOut: leftOutBefore + candidates.length,
+      );
     }
   }
   return (

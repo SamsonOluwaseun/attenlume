@@ -226,6 +226,26 @@ void main() {
       expect(fitted.lines.any((l) => l.contains('SUMMARY')), isFalse);
     });
 
+    test('P3-03 when every session is too big, another is tried if the '
+        'first cannot be cut to fit (Codex review round 63)', () {
+      const long =
+          'Teams that publish data products with owners, contracts and '
+          'service levels saw adoption rise steadily all year.';
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          summary: summaryOf('a', text: long, points: 0, followUps: 0),
+        ),
+        source(
+          'b',
+          summary: summaryOf('b', text: long, points: 1, followUps: 0),
+        ),
+      ], 22);
+      expect(fitted.sessionIds, ['b']);
+      expect(fitted.leftOut, 1);
+      expect(fitted.lines, contains('[S2] POINT: Point 0 of b'));
+    });
+
     test('P3-03 summaries opening with a long sentence are kept whole and '
         'sessions left out instead (Codex review round 59)', () {
       const long =
@@ -863,6 +883,31 @@ void main() {
         expect(small.requests, isEmpty);
       },
     );
+
+    test('P3-03 without the tokenizer, dense goals are trimmed by the byte '
+        'bound so the notes still fit (Codex review round 63)', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 8192,
+      )..tokens = (_) => throw StateError('no tokenizer');
+      final draft = await ConferenceWriter(engine: engine).write(
+        WritingKind.briefing,
+        conferenceId: 'conf-1',
+        context: WritingContext(
+          conferenceName: 'Samlytics Conference 2026',
+          goals: [for (var i = 0; i < 40; i++) '会議の目標$i${'を探す' * 25}'],
+        ),
+        sources: [source('a')],
+      );
+      expect(draft.sessionIds, ['a']);
+      final request = engine.requests.single;
+      expect(
+        utf8.encode(request.system).length +
+            utf8.encode(request.prompt).length +
+            request.maxOutputTokens,
+        lessThanOrEqualTo(8192),
+      );
+    });
 
     test('P3-03 very long goals are bounded, priority goals first, and '
         'never crowd the notes out (Codex review round 25)', () async {
