@@ -33,6 +33,7 @@ class _DoneAfterSetActivityRepository extends ActivityRepository {
 class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
   FakeFollowUpReminderScheduler({
     this.scheduleResult = ReminderScheduleStatus.scheduled,
+    this.onPendingActivityIds,
   });
 
   ReminderScheduleStatus scheduleResult;
@@ -42,8 +43,10 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
   final events = <String>[];
   final activeScheduledIds = <String>{};
   int permissionRequestCount = 0;
+  int pendingActivityIdsCallCount = 0;
   Future<bool?> Function()? onRequestPermission;
   Future<void> Function(Activity activity)? onSchedule;
+  Future<Set<String>?> Function()? onPendingActivityIds;
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
 
   @override
@@ -102,11 +105,20 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
     activeScheduledIds.remove(activityId);
   }
 
+  @override
+  Future<Set<String>?> pendingActivityIds() async {
+    pendingActivityIdsCallCount++;
+    final hook = onPendingActivityIds;
+    if (hook != null) return hook();
+    return Set<String>.of(activeScheduledIds);
+  }
+
   void clearLog() {
     scheduled.clear();
     cancelled.clear();
     events.clear();
     permissionRequestCount = 0;
+    pendingActivityIdsCallCount = 0;
   }
 
   Future<void> dispose() => _taps.close();
@@ -1442,5 +1454,160 @@ void main() {
     );
     expect(alreadyGrantedStatus, ReminderScheduleStatus.queued);
     expect(scheduler.permissionRequestCount, 0);
+  });
+
+  test('P3-05 FR-ACT-08 cold startup reconcile cancels persisted OS reminders '
+      'for deleted, done, archived and cleared activities while keeping '
+      'eligible ones scheduled', () async {
+    final conf = await t.conference(name: 'Samlytics Conference 2026');
+    final archivedConf = await t.conference(
+      name: 'Samlytics Conference 2026 Archived',
+    );
+    await t.conferences.archive(archivedConf.id);
+
+    final deletedAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Deleted chat',
+      followUpText: 'Send brochure',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 8, 0),
+    );
+    await t.activities.delete(deletedAct.id);
+
+    final doneAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Done chat',
+      followUpText: 'Send summary',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 8, 30),
+    );
+    await t.activities.markFollowUpDone(doneAct.id, done: true);
+
+    final archivedAct = await t.activities.create(
+      conferenceId: archivedConf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Archived chat',
+      followUpText: 'Send notes',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 8, 45),
+    );
+
+    final clearedAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Cleared chat',
+      followUpText: 'Send slides',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 8, 50),
+    );
+    await t.activities.setFollowUpReminder(clearedAct.id, null);
+
+    final eligibleAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Eligible chat',
+      followUpText: 'Send deck',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final newEligibleAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'New eligible chat',
+      followUpText: 'Send quote',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+    final overflowAct = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Overflow chat',
+      followUpText: 'Send pricing',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 11, 0),
+    );
+
+    final freshScheduler = FakeFollowUpReminderScheduler();
+    addTearDown(freshScheduler.dispose);
+    freshScheduler.activeScheduledIds.addAll({
+      deletedAct.id,
+      doneAct.id,
+      archivedAct.id,
+      clearedAct.id,
+      eligibleAct.id,
+      overflowAct.id,
+    });
+    final freshCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: freshScheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 2,
+    );
+
+    final count = await freshCoordinator.rescheduleAllPending();
+    expect(count, 2);
+    expect(freshScheduler.pendingActivityIdsCallCount, 1);
+
+    final firstScheduleIndex = freshScheduler.events.indexWhere(
+      (e) => e.startsWith('schedule:'),
+    );
+    expect(firstScheduleIndex, greaterThanOrEqualTo(0));
+    for (final staleId in [
+      deletedAct.id,
+      doneAct.id,
+      archivedAct.id,
+      clearedAct.id,
+      overflowAct.id,
+    ]) {
+      expect(freshScheduler.cancelled, contains(staleId));
+      final cancelIndex = freshScheduler.events.indexOf('cancel:$staleId');
+      expect(cancelIndex, greaterThanOrEqualTo(0));
+      expect(cancelIndex, lessThan(firstScheduleIndex));
+    }
+
+    expect(freshScheduler.cancelled, isNot(contains(eligibleAct.id)));
+    expect(freshScheduler.activeScheduledIds, {
+      eligibleAct.id,
+      newEligibleAct.id,
+    });
+
+    // Seeding runs only on the first reconcile after startup.
+    await freshCoordinator.rescheduleAllPending();
+    expect(freshScheduler.pendingActivityIdsCallCount, 1);
+  });
+
+  test('P3-05 FR-ACT-08 cold startup reconcile keeps existing behaviour when '
+      'pendingActivityIds returns null or throws', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Eligible chat',
+      followUpText: 'Send brochure',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+
+    final nullScheduler = FakeFollowUpReminderScheduler(
+      onPendingActivityIds: () async => null,
+    );
+    addTearDown(nullScheduler.dispose);
+    final nullCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: nullScheduler,
+      clock: t.clock.call,
+    );
+    expect(await nullCoordinator.rescheduleAllPending(), 1);
+    expect(nullScheduler.activeScheduledIds, {act.id});
+
+    final throwingScheduler = FakeFollowUpReminderScheduler(
+      onPendingActivityIds: () async =>
+          throw StateError('platform unavailable'),
+    );
+    addTearDown(throwingScheduler.dispose);
+    final throwingCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: throwingScheduler,
+      clock: t.clock.call,
+    );
+    expect(await throwingCoordinator.rescheduleAllPending(), 1);
+    expect(throwingScheduler.activeScheduledIds, {act.id});
   });
 }

@@ -52,7 +52,7 @@ class FollowUpReminderCoordinator {
   final int? maxScheduledReminders;
 
   Future<void> _pending = Future<void>.value();
-  final Map<String, bool> _knownScheduledIsPrivate = <String, bool>{};
+  final Map<String, bool?> _knownScheduledIsPrivate = <String, bool?>{};
   bool _hasReconciledOnce = false;
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
@@ -153,6 +153,20 @@ class FollowUpReminderCoordinator {
     final initialWindowIds = <String>{
       for (final item in initialWindow) item.id,
     };
+
+    if (!_hasReconciledOnce) {
+      Set<String>? persistedIds;
+      try {
+        persistedIds = await scheduler.pendingActivityIds();
+      } on Object {
+        persistedIds = null;
+      }
+      if (persistedIds != null) {
+        for (final id in persistedIds) {
+          _knownScheduledIsPrivate.putIfAbsent(id, () => null);
+        }
+      }
+    }
 
     // Cancel displaced future notifications and explicitly ineligible
     // notifications before scheduling new ones so we never transiently exceed

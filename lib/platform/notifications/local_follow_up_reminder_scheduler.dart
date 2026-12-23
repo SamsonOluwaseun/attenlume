@@ -363,6 +363,25 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     }
   }
 
+  @override
+  Future<Set<String>?> pendingActivityIds() async {
+    await initialize();
+    if (!_initialized) return null;
+    try {
+      final requests = await _plugin.pendingNotificationRequests();
+      final ids = <String>{};
+      for (final request in requests) {
+        final tap = decodeFollowUpPayload(request.payload);
+        if (tap == null) continue;
+        if (request.id != followUpNotificationId(tap.activityId)) continue;
+        ids.add(tap.activityId);
+      }
+      return ids;
+    } on Object {
+      return null;
+    }
+  }
+
   Future<void> dispose() async {
     _disposed = true;
     await _taps.close();

@@ -55,6 +55,8 @@ class _FakeNotificationsPlugin extends Fake
   bool initialized = false;
   bool throwOnCancel = false;
   Object? throwOnSchedule;
+  Object? throwOnPendingRequests;
+  List<PendingNotificationRequest> pendingRequests = const [];
   AndroidFlutterLocalNotificationsPlugin? androidPlugin;
   final scheduledCalls =
       <
@@ -124,6 +126,14 @@ class _FakeNotificationsPlugin extends Fake
     if (throwOnCancel) {
       throw PlatformException(code: 'denied');
     }
+  }
+
+  @override
+  Future<List<PendingNotificationRequest>> pendingNotificationRequests() async {
+    if (throwOnPendingRequests != null) {
+      throw throwOnPendingRequests!;
+    }
+    return pendingRequests;
   }
 }
 
@@ -788,5 +798,90 @@ void main() {
     );
     addTearDown(desktopScheduler.dispose);
     expect(await desktopScheduler.requestPermission(), isNull);
+  });
+
+  test('P3-05 FR-ACT-08 pendingActivityIds extracts only follow-up reminders '
+      'and ignores foreign payloads', () async {
+    final plugin = _FakeNotificationsPlugin()
+      ..pendingRequests = [
+        PendingNotificationRequest(
+          followUpNotificationId('act-1'),
+          'Follow up: Sam',
+          'Send brochure',
+          encodeFollowUpPayload(conferenceId: 'conf-1', activityId: 'act-1'),
+        ),
+        PendingNotificationRequest(
+          followUpNotificationId('act-2'),
+          'Follow-up reminder',
+          'You have a follow-up due. Open Attenlume to see it.',
+          encodeFollowUpPayload(conferenceId: 'conf-2', activityId: 'act-2'),
+        ),
+        const PendingNotificationRequest(2001, 'Other', 'Null payload', null),
+        const PendingNotificationRequest(2002, 'Other', 'Empty payload', ''),
+        const PendingNotificationRequest(
+          2003,
+          'Other',
+          'Plain text',
+          'not-json',
+        ),
+        const PendingNotificationRequest(
+          2004,
+          'Other',
+          'Other json',
+          '{"kind":"other","id":"x"}',
+        ),
+        const PendingNotificationRequest(
+          2005,
+          'Other',
+          'Missing activity',
+          '{"conferenceId":"conf-1"}',
+        ),
+        const PendingNotificationRequest(
+          2006,
+          'Other',
+          'Empty conference',
+          '{"conferenceId":"","activityId":"act-empty"}',
+        ),
+        const PendingNotificationRequest(
+          2007,
+          'Other',
+          'Array json',
+          '["conf-1","act-arr"]',
+        ),
+        PendingNotificationRequest(
+          1001,
+          'Recording',
+          'Foreground id with matching payload',
+          encodeFollowUpPayload(
+            conferenceId: 'conf-1',
+            activityId: 'act-wrong-id',
+          ),
+        ),
+      ];
+    final scheduler = LocalFollowUpReminderScheduler(plugin: plugin);
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.pendingActivityIds(), {'act-1', 'act-2'});
+
+    plugin.pendingRequests = const [];
+    expect(await scheduler.pendingActivityIds(), <String>{});
+  });
+
+  test('P3-05 FR-ACT-08 pendingActivityIds returns null and never throws on '
+      'plugin error or noop scheduler', () async {
+    final plugin = _FakeNotificationsPlugin()
+      ..throwOnPendingRequests = PlatformException(code: 'failed');
+    final scheduler = LocalFollowUpReminderScheduler(plugin: plugin);
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.pendingActivityIds(), isNull);
+
+    plugin.throwOnPendingRequests = UnimplementedError('not supported');
+    expect(await scheduler.pendingActivityIds(), isNull);
+
+    expect(
+      await const NoopFollowUpReminderScheduler().pendingActivityIds(),
+      isNull,
+    );
   });
 }

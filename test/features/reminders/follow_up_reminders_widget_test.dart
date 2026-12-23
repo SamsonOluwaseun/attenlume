@@ -72,6 +72,9 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
     cancelled.add(activityId);
   }
 
+  @override
+  Future<Set<String>?> pendingActivityIds() async => null;
+
   Future<void> dispose() => _taps.close();
 }
 
@@ -131,6 +134,10 @@ class _ResumeFakeScheduler implements FollowUpReminderScheduler {
   Future<void> cancel(String activityId) async {
     activeScheduledIds.remove(activityId);
   }
+
+  @override
+  Future<Set<String>?> pendingActivityIds() async =>
+      Set<String>.of(activeScheduledIds);
 
   Future<void> dispose() => _taps.close();
 }
@@ -202,6 +209,10 @@ class _RecordingNotificationsPlugin extends Fake
 
   @override
   Future<void> cancel({required int id, String? tag}) async {}
+
+  @override
+  Future<List<PendingNotificationRequest>>
+  pendingNotificationRequests() async => const [];
 }
 
 class _GatedConferenceRepository extends ConferenceRepository {
@@ -300,6 +311,9 @@ class _StartupTapFakeScheduler implements FollowUpReminderScheduler {
   Future<void> cancel(String activityId) async {
     events.add('cancel:$activityId');
   }
+
+  @override
+  Future<Set<String>?> pendingActivityIds() async => null;
 
   Future<void> dispose() => _taps.close();
 }

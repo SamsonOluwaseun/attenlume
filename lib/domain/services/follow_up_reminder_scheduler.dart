@@ -67,6 +67,13 @@ abstract interface class FollowUpReminderScheduler {
 
   /// Cancels any scheduled or shown notification for [activityId].
   Future<void> cancel(String activityId);
+
+  /// Returns the activity IDs of follow-up reminders currently pending with
+  /// the OS, or `null` when the platform cannot list pending notifications.
+  ///
+  /// Only includes notifications created by this feature; foreign
+  /// notifications are ignored. Never throws.
+  Future<Set<String>?> pendingActivityIds();
 }
 
 /// No-op scheduler used in tests or unsupported platforms.
@@ -96,4 +103,7 @@ class NoopFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<void> cancel(String activityId) async {}
+
+  @override
+  Future<Set<String>?> pendingActivityIds() async => null;
 }
