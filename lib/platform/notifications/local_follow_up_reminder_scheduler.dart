@@ -93,6 +93,7 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   }
 
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
+  _FollowUpNotificationInventory? _inventory;
   bool _initialized = false;
   bool _initFailed = false;
   bool _checkedInitialTap = false;
@@ -315,10 +316,14 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         return ReminderScheduleStatus.expired;
       }
 
-      final existing = await _listExistingNotifications();
-      final notificationId = existing == null
+      final inventory = _inventory ?? await _loadInventory();
+      final notificationId = inventory == null
           ? followUpNotificationId(activity.id)
-          : resolveFollowUpNotificationId(activity.id, existing);
+          : inventory.resolveNotificationId(activity.id);
+      final payload = encodeFollowUpPayload(
+        conferenceId: activity.conferenceId,
+        activityId: activity.id,
+      );
 
       await _plugin.zonedSchedule(
         id: notificationId,
@@ -329,46 +334,78 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         title: followUpNotificationTitle(activity),
         body: followUpNotificationBody(activity),
-        payload: encodeFollowUpPayload(
-          conferenceId: activity.conferenceId,
-          activityId: activity.id,
-        ),
+        payload: payload,
+      );
+      _inventory?.recordScheduled(
+        id: notificationId,
+        activityId: activity.id,
+        payload: payload,
       );
       return ReminderScheduleStatus.scheduled;
     } on Object {
-      // Cancel any previously scheduled notification so a failed replacement
-      // cannot leave an older alarm firing at the stale time.
+      // Drop the cached inventory so the next call reloads fresh state after
+      // a failed platform schedule. Cancel any previously scheduled notification
+      // so a failed replacement cannot leave an older alarm at the stale time.
+      _inventory = null;
       await _bestEffortCancel(activity.id);
+      _inventory = null;
       return ReminderScheduleStatus.unsupported;
     }
   }
 
-  Future<List<FollowUpNotificationEntry>?> _listExistingNotifications() async {
-    var listedAny = false;
-    final entries = <FollowUpNotificationEntry>[];
+  Future<
+    ({
+      bool pendingListed,
+      Set<String> pendingActivityIds,
+      _FollowUpNotificationInventory? inventory,
+    })
+  >
+  _fetchInventory() async {
+    var pendingListed = false;
+    var activeListed = false;
+    final inventory = _FollowUpNotificationInventory();
+    final pendingIds = <String>{};
     try {
       final pending = await _plugin.pendingNotificationRequests();
-      listedAny = true;
+      pendingListed = true;
       for (final request in pending) {
-        entries.add((id: request.id, payload: request.payload));
+        final activityId = inventory.recordFromOs(
+          id: request.id,
+          payload: request.payload,
+        );
+        if (activityId != null) {
+          pendingIds.add(activityId);
+        }
       }
     } on Object {
       // Ignore pending-list failures; active notifications or hash fallback still apply.
     }
     try {
       final active = await _plugin.getActiveNotifications();
-      listedAny = true;
+      activeListed = true;
       for (final notification in active) {
         final id = notification.id;
         if (id != null) {
-          entries.add((id: id, payload: notification.payload));
+          inventory.recordFromOs(id: id, payload: notification.payload);
         }
       }
     } on Object {
       // Unsupported or unavailable on this platform; proceed with what we have.
     }
-    return listedAny ? entries : null;
+    if (pendingListed) {
+      _inventory = inventory;
+    } else {
+      _inventory = null;
+    }
+    return (
+      pendingListed: pendingListed,
+      pendingActivityIds: pendingIds,
+      inventory: (pendingListed || activeListed) ? inventory : null,
+    );
   }
+
+  Future<_FollowUpNotificationInventory?> _loadInventory() async =>
+      (await _fetchInventory()).inventory;
 
   Future<void> _bestEffortCancel(String activityId) async {
     try {
@@ -382,23 +419,24 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   Future<void> cancel(String activityId) async {
     await initialize();
     if (!_initialized) return;
-    final existing = await _listExistingNotifications();
-    final idsToCancel = existing == null
+    final inventory = _inventory ?? await _loadInventory();
+    final idsToCancel = inventory == null
         ? [followUpNotificationId(activityId)]
-        : resolveFollowUpCancelIds(activityId, existing);
+        : inventory.resolveCancelIds(activityId);
     for (final id in idsToCancel) {
       try {
         await _plugin.cancel(id: id);
+        _inventory?.removeId(id);
       } on MissingPluginException {
-        // Unsupported in this environment.
+        _inventory = null;
       } on UnsupportedError {
-        // Unsupported in this environment.
+        _inventory = null;
       } on PlatformException {
-        // Keep the app usable even if the OS notification store rejects cancel.
+        _inventory = null;
       } on ArgumentError {
-        // Ignore invalid notification state on desktop.
+        _inventory = null;
       } on Object {
-        // Ignore best-effort cancel errors.
+        _inventory = null;
       }
     }
   }
@@ -480,27 +518,108 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   Future<Set<String>?> pendingActivityIds() async {
     await initialize();
     if (!_initialized) return null;
-    try {
-      final requests = await _plugin.pendingNotificationRequests();
-      final ids = <String>{};
-      for (final request in requests) {
-        if (!isFollowUpNotificationId(request.id) ||
-            request.id == followUpTopUpNotificationId ||
-            isFollowUpTopUpPayload(request.payload)) {
-          continue;
-        }
-        final tap = decodeFollowUpPayload(request.payload);
-        if (tap == null) continue;
-        ids.add(tap.activityId);
-      }
-      return ids;
-    } on Object {
-      return null;
-    }
+    final result = await _fetchInventory();
+    return result.pendingListed ? result.pendingActivityIds : null;
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    _inventory = null;
     await _taps.close();
+  }
+}
+
+/// Indexed in-memory mirror of follow-up notifications across pending requests
+/// and active delivered alerts so `schedule()` and `cancel()` avoid re-listing
+/// and re-decoding every OS notification on each call.
+class _FollowUpNotificationInventory {
+  final Map<int, String> idToPayload = <int, String>{};
+  final Map<int, Set<String>> _idToActivities = <int, Set<String>>{};
+  final Map<String, Set<int>> _activityToIds = <String, Set<int>>{};
+
+  String? recordFromOs({required int id, required String? payload}) {
+    if (!isFollowUpNotificationId(id) ||
+        id == followUpTopUpNotificationId ||
+        isFollowUpTopUpPayload(payload)) {
+      return null;
+    }
+    final tap = decodeFollowUpPayload(payload);
+    if (tap == null || payload == null) return null;
+    idToPayload[id] = payload;
+    _idToActivities.putIfAbsent(id, () => <String>{}).add(tap.activityId);
+    _activityToIds.putIfAbsent(tap.activityId, () => <int>{}).add(id);
+    return tap.activityId;
+  }
+
+  void recordScheduled({
+    required int id,
+    required String activityId,
+    required String payload,
+  }) {
+    if (!isFollowUpNotificationId(id) || id == followUpTopUpNotificationId) {
+      return;
+    }
+    removeId(id);
+    idToPayload[id] = payload;
+    _idToActivities[id] = <String>{activityId};
+    _activityToIds.putIfAbsent(activityId, () => <int>{}).add(id);
+  }
+
+  void removeId(int id) {
+    idToPayload.remove(id);
+    final owners = _idToActivities.remove(id);
+    if (owners == null) return;
+    for (final activityId in owners) {
+      final ids = _activityToIds[activityId];
+      if (ids == null) continue;
+      ids.remove(id);
+      if (ids.isEmpty) {
+        _activityToIds.remove(activityId);
+      }
+    }
+  }
+
+  bool _isHeldByOther(int id, String activityId) {
+    final owners = _idToActivities[id];
+    if (owners == null || owners.isEmpty) return false;
+    return owners.length > 1 || !owners.contains(activityId);
+  }
+
+  int resolveNotificationId(String activityId) {
+    final ownIds = _activityToIds[activityId];
+    if (ownIds != null) {
+      for (final id in ownIds) {
+        if (isFollowUpNotificationId(id) && !_isHeldByOther(id, activityId)) {
+          return id;
+        }
+      }
+    }
+    final baseId = followUpNotificationId(activityId);
+    var candidate = baseId;
+    while (_isHeldByOther(candidate, activityId) ||
+        !isFollowUpNotificationId(candidate)) {
+      candidate = candidate >= followUpNotificationIdMax
+          ? followUpNotificationIdMin
+          : candidate + 1;
+      if (candidate == baseId) return baseId;
+    }
+    return candidate;
+  }
+
+  List<int> resolveCancelIds(String activityId) {
+    final idsToCancel = <int>{};
+    final ownIds = _activityToIds[activityId];
+    if (ownIds != null) {
+      for (final id in ownIds) {
+        if (isFollowUpNotificationId(id)) {
+          idsToCancel.add(id);
+        }
+      }
+    }
+    final hashId = followUpNotificationId(activityId);
+    if (!_isHeldByOther(hashId, activityId)) {
+      idsToCancel.add(hashId);
+    }
+    return idsToCancel.toList();
   }
 }

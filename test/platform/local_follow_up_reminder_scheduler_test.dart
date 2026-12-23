@@ -61,6 +61,14 @@ class _FakeNotificationsPlugin extends Fake
   List<ActiveNotification> activeNotifications = const [];
   bool syncPendingStore = false;
   final Map<int, PendingNotificationRequest> _pendingById = {};
+  int pendingRequestsCalls = 0;
+  int activeNotificationsCalls = 0;
+  void seedPending(Iterable<PendingNotificationRequest> requests) {
+    for (final request in requests) {
+      _pendingById[request.id] = request;
+    }
+  }
+
   AndroidFlutterLocalNotificationsPlugin? androidPlugin;
   DidReceiveNotificationResponseCallback? onResponse;
   NotificationAppLaunchDetails? launchDetails;
@@ -150,6 +158,7 @@ class _FakeNotificationsPlugin extends Fake
 
   @override
   Future<List<PendingNotificationRequest>> pendingNotificationRequests() async {
+    pendingRequestsCalls += 1;
     if (throwOnPendingRequests != null) {
       throw throwOnPendingRequests!;
     }
@@ -158,6 +167,7 @@ class _FakeNotificationsPlugin extends Fake
 
   @override
   Future<List<ActiveNotification>> getActiveNotifications() async {
+    activeNotificationsCalls += 1;
     if (throwOnActiveNotifications != null) {
       throw throwOnActiveNotifications!;
     }
@@ -1236,5 +1246,238 @@ void main() {
     expect(pluginActiveFail.cancelledIds, [497348797]);
     final remaining = await pluginActiveFail.pendingNotificationRequests();
     expect(remaining.map((r) => r.id), [497348796]);
+  });
+
+  test('P3-05 FR-ACT-08 reconcile sequence reuses inventory with at most one '
+      'pending and one active list call', () async {
+    const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+    const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+
+    final plugin = _FakeNotificationsPlugin()
+      ..syncPendingStore = true
+      ..activeNotifications = [
+        ActiveNotification(
+          id: followUpNotificationId('delivered-active-1'),
+          title: 'Follow up: Delivered',
+          body: 'Already shown',
+          payload: encodeFollowUpPayload(
+            conferenceId: 'conf-1',
+            activityId: 'delivered-active-1',
+          ),
+        ),
+      ];
+    plugin.seedPending([
+      for (var i = 0; i < 10; i++)
+        PendingNotificationRequest(
+          followUpNotificationId('old-$i'),
+          'Follow up: Old $i',
+          'Old action $i',
+          encodeFollowUpPayload(conferenceId: 'conf-1', activityId: 'old-$i'),
+        ),
+      PendingNotificationRequest(
+        followUpTopUpNotificationId,
+        followUpTopUpNotificationTitle,
+        followUpTopUpNotificationBody,
+        encodeFollowUpTopUpPayload(),
+      ),
+    ]);
+
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final pendingIds = await scheduler.pendingActivityIds();
+    expect(pendingIds, {for (var i = 0; i < 10; i++) 'old-$i'});
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    // Schedule 50 reminders: 48 distinct plus the two colliding IDs.
+    for (var i = 0; i < 48; i++) {
+      final status = await scheduler.schedule(
+        _activity(
+          'new-$i',
+          reminderUtc: DateTime.utc(
+            2026,
+            11,
+            5,
+            9,
+            0,
+          ).add(Duration(minutes: i)),
+        ),
+      );
+      expect(status, ReminderScheduleStatus.scheduled);
+    }
+    expect(
+      await scheduler.schedule(
+        _activity(collidingA, reminderUtc: DateTime.utc(2026, 11, 5, 11, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(
+      await scheduler.schedule(
+        _activity(collidingB, reminderUtc: DateTime.utc(2026, 11, 5, 11, 5)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+
+    // Cancel all 10 old reminders.
+    for (var i = 0; i < 10; i++) {
+      await scheduler.cancel('old-$i');
+    }
+
+    // Top-up schedule/cancel must not touch the follow-up inventory.
+    expect(
+      await scheduler.scheduleTopUp(DateTime.utc(2026, 11, 6, 9, 0)),
+      ReminderScheduleStatus.scheduled,
+    );
+    await scheduler.cancelTopUp();
+
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+    expect(plugin.scheduledCalls, hasLength(51)); // 50 reminders + 1 top-up
+    expect(plugin.scheduledCalls[48].id, 497348796);
+    expect(plugin.scheduledCalls[49].id, 497348797);
+    expect(
+      plugin.cancelledIds,
+      containsAll([
+        for (var i = 0; i < 10; i++) followUpNotificationId('old-$i'),
+      ]),
+    );
+    expect(plugin.activeNotifications.map((n) => n.id), [
+      followUpNotificationId('delivered-active-1'),
+    ]);
+  });
+
+  test('P3-05 FR-ACT-08 schedule and cancel lazily load inventory once and '
+      'update it for colliding activities without refreshing', () async {
+    const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+    const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+
+    final plugin = _FakeNotificationsPlugin()..syncPendingStore = true;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final actA = _activity(
+      collidingA,
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final actB = _activity(
+      collidingB,
+      reminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+
+    expect(await scheduler.schedule(actA), ReminderScheduleStatus.scheduled);
+    expect(await scheduler.schedule(actB), ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls[0].id, 497348796);
+    expect(plugin.scheduledCalls[1].id, 497348797);
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    // Rescheduling collidingB reuses its probed ID without re-listing.
+    expect(
+      await scheduler.schedule(
+        _activity(collidingB, reminderUtc: DateTime.utc(2026, 11, 6, 10, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls.last.id, 497348797);
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    // Cancelling collidingA leaves collidingB intact without re-listing.
+    await scheduler.cancel(collidingA);
+    expect(plugin.cancelledIds, [497348796]);
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    // After collidingA is cancelled, the hash ID 497348796 is no longer held by
+    // another activity, so cancelling collidingB clears both its probed ID and
+    // its unheld hash ID (matching resolveFollowUpCancelIds).
+    await scheduler.cancel(collidingB);
+    expect(plugin.cancelledIds, [497348796, 497348797, 497348796]);
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+  });
+
+  test('P3-05 FR-ACT-08 schedule or cancel platform error drops cached '
+      'inventory so next call reloads it', () async {
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+    final plugin = _FakeNotificationsPlugin()..syncPendingStore = true;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.pendingActivityIds(), <String>{});
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    expect(
+      await scheduler.schedule(
+        _activity('act-1', reminderUtc: DateTime.utc(2026, 11, 5, 9, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.pendingRequestsCalls, 1);
+    expect(plugin.activeNotificationsCalls, 1);
+
+    // A platform error during schedule must drop the inventory so the next call
+    // reloads it from the OS.
+    plugin.throwOnSchedule = PlatformException(code: 'schedule_failed');
+    expect(
+      await scheduler.schedule(
+        _activity('act-1', reminderUtc: DateTime.utc(2026, 11, 6, 9, 0)),
+      ),
+      ReminderScheduleStatus.unsupported,
+    );
+    plugin.throwOnSchedule = null;
+    final pAfterScheduleErr = plugin.pendingRequestsCalls;
+    final aAfterScheduleErr = plugin.activeNotificationsCalls;
+
+    expect(
+      await scheduler.schedule(
+        _activity('act-2', reminderUtc: DateTime.utc(2026, 11, 6, 10, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.pendingRequestsCalls, pAfterScheduleErr + 1);
+    expect(plugin.activeNotificationsCalls, aAfterScheduleErr + 1);
+
+    // A platform error during cancel must also drop the inventory.
+    final pBeforeCancelErr = plugin.pendingRequestsCalls;
+    final aBeforeCancelErr = plugin.activeNotificationsCalls;
+    plugin.throwOnCancel = true;
+    await scheduler.cancel('act-2');
+    plugin.throwOnCancel = false;
+
+    expect(
+      await scheduler.schedule(
+        _activity('act-3', reminderUtc: DateTime.utc(2026, 11, 6, 11, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.pendingRequestsCalls, pBeforeCancelErr + 1);
+    expect(plugin.activeNotificationsCalls, aBeforeCancelErr + 1);
+
+    // Once reloaded, subsequent calls reuse the cached inventory again.
+    expect(
+      await scheduler.schedule(
+        _activity('act-4', reminderUtc: DateTime.utc(2026, 11, 6, 12, 0)),
+      ),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.pendingRequestsCalls, pBeforeCancelErr + 1);
+    expect(plugin.activeNotificationsCalls, aBeforeCancelErr + 1);
   });
 }
