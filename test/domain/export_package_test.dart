@@ -993,6 +993,58 @@ void main() {
       expect(await written(ExportAudioMode.trimmed), isEmpty);
     });
 
+    test('P3-03 a public draft from an unchanged summary saved before '
+        'privacy was recorded is exported (Codex review round 60)', () async {
+      final (id, keynote, _) = await conference();
+      // The fixture's keynote holds private notes; a public session
+      // without them stands in for an older summary's session.
+      final talk = await t.activities.create(
+        conferenceId: id,
+        typeId: builtinTypeId('keynote'),
+        title: 'Data products',
+        notesMd: 'Public note.',
+      );
+      final material = await currentSessionMaterial(
+        talk,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          talk.id,
+          at: DateTime.utc(2026, 11, 5, 12),
+          fingerprint: material.fingerprint,
+          hasPrivateNotes: null,
+        ),
+      );
+      await save(id, WritingKind.linkedin, 'Post.', [talk.id]);
+      expect(
+        generatedTexts(await export(id)).containsKey('writing/linkedin.md'),
+        isTrue,
+      );
+      // The keynote, with private notes, keeps an older summary private.
+      final km = await currentSessionMaterial(
+        keynote,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          keynote.id,
+          at: DateTime.utc(2026, 11, 5, 12),
+          fingerprint: km.fingerprint,
+          hasPrivateNotes: null,
+        ),
+      );
+      await save(id, WritingKind.blog, 'Blog.', [keynote.id]);
+      expect(
+        generatedTexts(await export(id)).containsKey('writing/blog.md'),
+        isFalse,
+      );
+    });
+
     test('P3-03 checking drafts reuses the transcripts the export read '
         '(Codex review round 56)', () async {
       final (id, keynote, _) = await conference();

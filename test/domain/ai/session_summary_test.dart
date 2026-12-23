@@ -102,6 +102,40 @@ void main() {
       expect(old.mayHavePrivateNotes, isTrue);
     });
 
+    test('P3-03 a summary saved before privacy was recorded is cleared only '
+        'when its material is unchanged and holds no private notes (Codex '
+        'review round 60)', () {
+      SessionMaterial build(String notes) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        notesMd: notes,
+      );
+      final plain = build('Public note.');
+      final private = build('$privateReflectionMarker My view.');
+      SessionSummary legacy(String fingerprint) => SessionSummary(
+        activityId: 'a1',
+        modelId: 'gemma',
+        createdAt: DateTime.utc(2026, 12, 1),
+        materialFingerprint: fingerprint,
+        summary: 'Text.',
+        points: const [],
+      );
+      expect(legacy(plain.fingerprint).mayHavePrivateNotesNow(plain), isFalse);
+      // Changed since, private now, or not readable: still may be private.
+      expect(legacy('older').mayHavePrivateNotesNow(plain), isTrue);
+      expect(
+        legacy(private.fingerprint).mayHavePrivateNotesNow(private),
+        isTrue,
+      );
+      expect(legacy(plain.fingerprint).mayHavePrivateNotesNow(null), isTrue);
+      // A recorded answer is kept as it is.
+      final recorded = legacy(plain.fingerprint).withPrivateNotes(true);
+      expect(recorded.hasPrivateNotes, isTrue);
+      expect(recorded.mayHavePrivateNotesNow(plain), isTrue);
+    });
+
     test('P3-03 a change to private-note status alone changes the '
         'fingerprint (Codex review round 36)', () {
       SessionMaterial build(String notes) => SessionMaterial.build(

@@ -745,6 +745,43 @@ void main() {
     expect(m.currentFingerprints!.keys, unorderedEquals(read));
   });
 
+  test(
+    'P3-03 material: an unchanged summary saved before privacy was '
+    'recorded can be used for public writing (Codex review round 60)',
+    () async {
+      final activities = ActivityRepository(db);
+      final typeId = (await activities.types())
+          .firstWhere((t) => t.key == 'session')
+          .id;
+      final session = await activities.create(
+        conferenceId: conferenceId,
+        typeId: typeId,
+      );
+      final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+      addTearDown(() => temp.delete(recursive: true));
+      final summaries = SummaryStore(temp);
+      await summaries.save(await freshSummary(session, hasPrivateNotes: null));
+      final m = await loadMaterial(activities, summaries);
+      expect(m.privateNoteIds, isEmpty);
+      expect(m.allowedIdsFor(WritingKind.linkedin), {session.id});
+      expect(
+        m.sourcesFor(WritingKind.linkedin).single.summary.hasPrivateNotes,
+        isFalse,
+      );
+
+      // Private notes added since: the summary is out of date and private.
+      await activities.update(
+        session.id,
+        ActivitiesCompanion(
+          notesMd: Value(formatQuickThought('My view.', isPrivate: true)),
+        ),
+      );
+      final later = await loadMaterial(activities, summaries);
+      expect(later.privateNoteIds, {session.id});
+      expect(later.allowedIdsFor(WritingKind.linkedin), isEmpty);
+    },
+  );
+
   test('P3-03 material: when a saved draft cannot be read, every session '
       'is checked (Codex review round 48)', () async {
     final activities = ActivityRepository(db);
@@ -1614,7 +1651,20 @@ void main() {
     final summaries = SummaryStore(temp);
     await summaries.save(await freshSummary(clean));
     await summaries.save(await freshSummary(thoughts, hasPrivateNotes: true));
-    await summaries.save(await freshSummary(old, hasPrivateNotes: null));
+    // An older summary of a session holding private notes stays private;
+    // one whose session holds none is cleared (round 60, tested apart).
+    await activities.update(
+      old.id,
+      ActivitiesCompanion(
+        notesMd: Value(formatQuickThought('My view.', isPrivate: true)),
+      ),
+    );
+    await summaries.save(
+      await freshSummary(
+        (await activities.get(old.id))!,
+        hasPrivateNotes: null,
+      ),
+    );
 
     final container = ProviderContainer(
       overrides: [

@@ -232,6 +232,25 @@ void main() {
       expect(wholeSentences(claim, 40), 'Revenue grew to £100,000 in 2025.');
       expect(wholeSentences(claim, 20), isEmpty);
       expect(wholeSentences('会議は良かった。次も行く。', 9), '会議は良かった。');
+      // An abbreviation is not a sentence end, so a qualification after it
+      // is never cut off (Codex review round 60).
+      const approved =
+          'The product was approved in the U.S. only for clinical trials. '
+          'Sales start in 2027.';
+      expect(wholeSentences(approved, 50), isEmpty);
+      expect(
+        wholeSentences(approved, 70),
+        'The product was approved in the U.S. only for clinical trials.',
+      );
+      expect(
+        wholeSentences(
+          'Dr. Smith led it. Prof. Jones joined e.g. Acme. '
+          'More later.',
+          30,
+        ),
+        'Dr. Smith led it.',
+      );
+      expect(wholeSentences('It grew. but only once. Next.', 12), isEmpty);
       final sources = [
         for (final id in ['a', 'b', 'c', 'd', 'e', 'f'])
           source(

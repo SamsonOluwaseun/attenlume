@@ -1,4 +1,5 @@
 import '../transcription/transcript.dart' show validateTranscriptId;
+import 'session_material.dart';
 
 /// A key point or follow-up, linked to the moment in the recording that
 /// supports it (ADR-076 item 5).
@@ -76,6 +77,31 @@ class SessionSummary {
 
   /// True unless the summary is known to hold no private notes.
   bool get mayHavePrivateNotes => hasPrivateNotes != false;
+
+  /// As [mayHavePrivateNotes], judged against the session's [current]
+  /// material. A summary saved before privacy was recorded holds none when
+  /// its material is unchanged (same fingerprint, which covers every note
+  /// and bookmark) and holds no private notes now (Codex review round 60).
+  bool mayHavePrivateNotesNow(SessionMaterial? current) =>
+      hasPrivateNotes ??
+      !(current != null &&
+          !current.hasPrivateNotes &&
+          current.fingerprint == materialFingerprint);
+
+  /// This summary with its private-notes record settled to [value].
+  SessionSummary withPrivateNotes(bool value) => SessionSummary(
+    activityId: activityId,
+    modelId: modelId,
+    createdAt: createdAt,
+    materialFingerprint: materialFingerprint,
+    summary: summary,
+    points: points,
+    followUps: followUps,
+    questions: questions,
+    chunkCount: chunkCount,
+    leftOut: leftOut,
+    hasPrivateNotes: value,
+  );
 
   Map<String, Object?> toJson() => {
     'version': 1,

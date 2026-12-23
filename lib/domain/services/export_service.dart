@@ -1153,7 +1153,27 @@ class ExportService {
         result = true;
       } else {
         try {
-          result = (await summaries.load(id))?.mayHavePrivateNotes ?? false;
+          final summary = await summaries.load(id);
+          if (summary == null) {
+            result = false;
+          } else if (summary.hasPrivateNotes != null) {
+            result = summary.hasPrivateNotes!;
+          } else {
+            // Saved before privacy was recorded: judged against the
+            // session's material as the writing screen does, before any
+            // export trimming (Codex review round 60).
+            final activity = activities[id];
+            result = summary.mayHavePrivateNotesNow(
+              lookup == null || activity == null
+                  ? null
+                  : await currentSessionMaterial(
+                      activity,
+                      media: media,
+                      cuts: cuts,
+                      transcripts: lookup,
+                    ),
+            );
+          }
         } on Object {
           result = true;
         }

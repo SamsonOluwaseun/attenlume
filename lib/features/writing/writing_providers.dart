@@ -303,7 +303,10 @@ final writingMaterialProvider =
             // thoughts or reflections; one saved before that was recorded
             // may too (Codex review round 29). This holds even when it is
             // out of date, so older drafts stay hidden (round 34).
-            final private = a.isPrivate || summary.mayHavePrivateNotes;
+            // One saved before that was recorded is cleared when its
+            // material is unchanged and holds none now (round 60).
+            final notes = summary.mayHavePrivateNotesNow(material);
+            final private = a.isPrivate || notes;
             if (!a.isPrivate && private) privateNoteIds.add(a.id);
             if (material?.fingerprint != summary.materialFingerprint) {
               outOfDateIds.add(a.id);
@@ -313,7 +316,9 @@ final writingMaterialProvider =
               WritingSource(
                 activityId: a.id,
                 title: a.title,
-                summary: summary,
+                summary: summary.hasPrivateNotes == null
+                    ? summary.withPrivateNotes(notes)
+                    : summary,
                 isPrivate: private,
               ),
             );

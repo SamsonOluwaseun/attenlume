@@ -316,19 +316,40 @@ String writingSystemPrompt(WritingKind kind, int words) =>
     '- Start with the writing itself. No greeting, no sign-off, no '
     'placeholders such as [Your Name], no comments about the draft.';
 
-/// Where a sentence ends: a full stop, ! or ? before a space or the end, or
+/// A possible sentence end: a full stop, ! or ? and the space after it, or
 /// a CJK full stop. "3.5" and "£100,000" hold none.
 final _sentenceEnd = RegExp(r'[.!?](?=\s|$)|[。！？]');
+
+/// What must start the next sentence: a capital, a digit or a quote.
+final _sentenceStart = RegExp(r'^\s+["“‘(]?[A-Z0-9]');
+
+/// The word before a full stop that marks an abbreviation, not an end:
+/// initials ("U.S.", "J."), dotted words ("e.g.") and common titles.
+final _abbreviation = RegExp(
+  r'(^|[\s(])([A-Za-z]|[A-Za-z]\.([A-Za-z]\.?)+|Mr|Mrs|Ms|Dr|Prof|St|Inc|'
+  r'Ltd|Co|Corp|vs|etc|approx|No|Fig|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|'
+  r'Oct|Nov|Dec)\.$',
+);
 
 /// The whole sentences of [text] that fit in [max] characters: empty when
 /// even the first is longer. A summary is never cut inside a claim, so a
 /// figure or a qualification cannot be changed by the cut (Codex review
-/// round 58).
+/// round 58). A full stop ends a sentence only before a capital, a digit
+/// or the end, and never after an abbreviation, so "approved in the U.S.
+/// only for trials" stays whole (Codex review round 60).
 String wholeSentences(String text, int max) {
   if (text.length <= max) return text;
   var end = 0;
   for (final m in _sentenceEnd.allMatches(text)) {
     if (m.end > max) break;
+    final mark = text[m.start];
+    if (mark == '.' || mark == '!' || mark == '?') {
+      final rest = text.substring(m.end);
+      if (rest.trim().isNotEmpty && !_sentenceStart.hasMatch(rest)) continue;
+      if (mark == '.' && _abbreviation.hasMatch(text.substring(0, m.end))) {
+        continue;
+      }
+    }
     end = m.end;
   }
   return text.substring(0, end).trimRight();
