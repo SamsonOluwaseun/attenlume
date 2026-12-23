@@ -196,6 +196,26 @@ void main() {
     },
   );
 
+  testWidgets('P3-03 the sheet says saved writing drafts go into text '
+      'exports (Codex review round 61)', (tester) async {
+    final sample = await SampleConference.build(t);
+    await tester.pumpWidget(
+      subject(tester, ExportSheet(conferenceId: sample.conference.id)),
+    );
+    await tester.pumpAndSettle();
+    final note = find.byKey(const Key('export-writing-note'));
+    expect(note, findsOneWidget);
+    expect(tester.widget<Text>(note).data, contains('saved writing drafts'));
+    await tester.tap(find.text('Notes and details only'));
+    await tester.pumpAndSettle();
+    expect(note, findsOneWidget);
+    for (final media in ['Audio only', 'Photos only']) {
+      await tester.tap(find.text(media));
+      await tester.pumpAndSettle();
+      expect(note, findsNothing, reason: media);
+    }
+  });
+
   testWidgets('FR-EXP-05 not enough space blocks the export', (tester) async {
     final sample = await SampleConference.build(t);
     probe.availableBytes = 100;

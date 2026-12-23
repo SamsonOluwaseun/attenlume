@@ -23,6 +23,7 @@ import 'package:attenlume/features/writing/writing_providers.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -334,6 +335,34 @@ void main() {
     expect(engine.requests.last.prompt, isNot(contains('My private view')));
     expect(store.drafts[WritingKind.linkedin]!.sessionIds, ['s0']);
     expect(store.drafts[WritingKind.linkedin]!.privateSessionIds, isEmpty);
+  });
+
+  testWidgets('P3-03 undo cannot bring back the draft that Write again '
+      'replaced (Codex review round 61)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(
+      WritingKind.briefing,
+      'Old draft',
+    );
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'New draft'),
+    );
+    final field = find.byKey(const Key('writing-text'));
+    await tester.tap(field);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.ensureVisible(find.byKey(const Key('writing-create')));
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    String shown() => tester.widget<TextField>(field).controller!.text;
+    expect(shown(), 'New draft');
+    await tester.ensureVisible(field);
+    await tester.tap(field);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(shown(), 'New draft');
   });
 
   testWidgets('P3-03 a model that fails as it is opened resets the screen '

@@ -58,6 +58,18 @@ class _ConferenceWritingScreenState
   WritingDraft? _draft;
   bool _draftUnreadable = false;
   final _text = TextEditingController();
+
+  /// Changes whenever the editor's text is replaced, not typed, so the
+  /// editor is rebuilt with no undo history: undo can never bring back
+  /// another draft's text under this draft's sources (Codex review round
+  /// 61).
+  var _editorGeneration = 0;
+
+  void _replaceText(String text) {
+    _text.text = text;
+    _editorGeneration++;
+  }
+
   bool _dirty = false;
 
   ConferenceWriter? _writer;
@@ -172,9 +184,9 @@ class _ConferenceWritingScreenState
       // saved draft cannot be read, or is gone, they stay cached, not
       // dropped, until it loads again or a new draft is written; leaving
       // still asks first (Codex review round 17).
-      _text.text = unreadable || draft == null
-          ? ''
-          : _unsaved.remove(kind) ?? draft.text;
+      _replaceText(
+        unreadable || draft == null ? '' : _unsaved.remove(kind) ?? draft.text,
+      );
       // Restoring text equal to what the field already held (a cleared
       // draft comes back as '') fires no listener, so dirtiness is set here
       // (Codex review round 22).
@@ -189,7 +201,7 @@ class _ConferenceWritingScreenState
       _kind = kind;
       _draft = null;
       _error = null;
-      _text.text = '';
+      _replaceText('');
       // Clearing an already empty field fires no listener; nothing shown
       // now is an edit (Codex review round 23).
       _dirty = false;
@@ -272,7 +284,7 @@ class _ConferenceWritingScreenState
       setState(() {
         _draft = draft;
         _draftUnreadable = false;
-        _text.text = draft.text;
+        _replaceText(draft.text);
         _dirty = false;
       });
     } on TextGenerationCancelledException {
@@ -765,17 +777,20 @@ class _ConferenceWritingScreenState
           style: muted,
         ),
       const SizedBox(height: TokenSpace.space3),
-      TextField(
-        key: const Key('writing-text'),
-        controller: _text,
-        // No editing while a new draft is written over this one.
-        enabled: !_running,
-        maxLines: null,
-        minLines: 8,
-        keyboardType: TextInputType.multiline,
-        decoration: InputDecoration(
-          labelText: _kind.label,
-          border: const OutlineInputBorder(),
+      KeyedSubtree(
+        key: ValueKey(_editorGeneration),
+        child: TextField(
+          key: const Key('writing-text'),
+          controller: _text,
+          // No editing while a new draft is written over this one.
+          enabled: !_running,
+          maxLines: null,
+          minLines: 8,
+          keyboardType: TextInputType.multiline,
+          decoration: InputDecoration(
+            labelText: _kind.label,
+            border: const OutlineInputBorder(),
+          ),
         ),
       ),
       const SizedBox(height: TokenSpace.space3),
