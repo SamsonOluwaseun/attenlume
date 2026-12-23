@@ -35,6 +35,10 @@ class MaterialLine {
   int get estimatedTokens => estimateTokens(render()) + 1;
 }
 
+/// A recording in the session as the review timeline places it now: its
+/// start on the activity timeline and its length, in milliseconds.
+typedef MaterialSegment = ({int startMs, int durationMs});
+
 /// A bookmark placed on the review timeline (its offset already resolved).
 typedef MaterialBookmark = ({int offsetMs, String? label, String? note});
 
@@ -50,7 +54,7 @@ class SessionMaterial {
     List<MaterialBookmark> bookmarks = const [],
     String? notesMd,
     List<CutRange> cuts = const [],
-    Set<String>? segmentIds,
+    Map<String, MaterialSegment>? segments,
   }) {
     bool touchesCut(Duration start, Duration end) => cuts.any(
       (c) =>
@@ -66,16 +70,31 @@ class SessionMaterial {
     );
     final timed = <MaterialLine>[];
     for (final document in transcripts) {
-      // A transcript of a recording no longer in the session (a trim or
-      // split whose transcript could not be carried over) is left out, as
-      // exports leave it out (Codex review round 44).
-      if (segmentIds != null && !segmentIds.contains(document.segmentId)) {
-        continue;
+      // With the session's recordings given, speech is placed exactly as
+      // exported transcripts place it: a transcript of a recording no
+      // longer in the session is left out (round 44), lines are placed from
+      // where the recording starts now, not the start saved with the
+      // transcript, and lines beyond a shortened recording are left out
+      // (Codex review round 46).
+      final MaterialSegment? placed;
+      if (segments != null) {
+        placed = segments[document.segmentId];
+        if (placed == null) continue;
+      } else {
+        placed = null;
       }
+      final offset = placed == null
+          ? document.segmentOffset
+          : Duration(milliseconds: placed.startMs);
       for (var i = 0; i < document.machineSpans.length; i++) {
         final span = document.machineSpans[i];
-        final start = span.start + document.segmentOffset;
-        final end = span.end + document.segmentOffset;
+        if (placed != null &&
+            placed.durationMs > 0 &&
+            span.start.inMilliseconds >= placed.durationMs) {
+          continue;
+        }
+        final start = span.start + offset;
+        final end = span.end + offset;
         final text = _clean(document.textAt(i));
         // Speech that a cut touches at all is left out, as in exported
         // transcripts, so a summary or draft cannot keep what an export

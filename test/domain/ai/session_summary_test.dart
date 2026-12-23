@@ -192,7 +192,7 @@ void main() {
       final material = SessionMaterial.build(
         title: 'Talk',
         transcripts: [kept, obsolete],
-        segmentIds: {'s1'},
+        segments: {'s1': (startMs: 0, durationMs: 0)},
       );
       expect(material.lines.map((l) => l.text), ['Still here.']);
       // Without the session's recordings every transcript is used.
@@ -203,6 +203,26 @@ void main() {
         ).lines,
         hasLength(2),
       );
+    });
+
+    test('P3-03 speech is placed from where its recording starts now, and '
+        'lines past a shortened recording are left out, as in exports (Codex '
+        'review round 46)', () {
+      // The transcript was saved with the recording at 2 minutes; after a
+      // trim it starts at 1 minute and lasts 20 seconds.
+      final stale = _doc([
+        (0, 'At the start.'),
+        (10, 'Inside the cut.'),
+        (30, 'Trimmed off.'),
+      ], offset: const Duration(minutes: 2));
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [stale],
+        // A cut at 1:10 to 1:12 on the timeline as it is now.
+        cuts: [_cut(70000, 72000)],
+        segments: {'s1': (startMs: 60000, durationMs: 20000)},
+      );
+      expect(material.lines.map((l) => l.render()), ['[01:00] At the start.']);
     });
 
     test('P3-02 control characters and blank speech are removed', () {

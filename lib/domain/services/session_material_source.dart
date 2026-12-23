@@ -33,7 +33,10 @@ Future<SessionMaterial> currentSessionMaterial(
   };
   return SessionMaterial.build(
     title: activity.title,
-    segmentIds: {for (final s in timeline.segments) s.segment.id},
+    segments: {
+      for (final s in timeline.segments)
+        s.segment.id: (startMs: s.startMs, durationMs: s.durationMs),
+    },
     transcripts: await transcripts(id),
     bookmarks: [
       for (final b in bookmarks)
