@@ -429,6 +429,11 @@ void main() {
         // Round 13: an offer to readers, not to revise the draft.
         'Smaller teams win.\n\nLet me know if you want me to share my '
             'slides.',
+        // Round 47: a question to readers that starts like a style offer.
+        'Smaller teams win.\n\nWould you like me to make it more '
+            'accessible for your team?',
+        'Smaller teams win.\n\nLet me know if you would like me to make '
+            'this simpler for new starters to follow.',
       ]) {
         expect(cleanWritingAnswer(kept), kept);
       }
@@ -439,6 +444,8 @@ void main() {
         "Let me know if there's anything else.",
         'Would you like me to tailor it for a technical audience?',
         'Would you like me to make it more formal?',
+        'Would you like me to make this a bit shorter?',
+        'Let me know if you would like me to make it more concise.',
         'Feel free to tweak the wording.',
       ]) {
         expect(

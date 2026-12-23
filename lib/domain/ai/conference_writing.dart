@@ -582,7 +582,12 @@ const _reviseDraft =
     r'|(refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|'
     r'edit|tweak|tailor|polish) the (draft|post|briefing|outline|blog|'
     r'article|text|wording|tone|piece|version)\b'
-    r'|make (it|this|that) (shorter|longer|punchier|more|less|simpler)\b)';
+    // Round 47: only a whole style change, ending the line, so "make it
+    // more accessible for your team?" stays as a question to readers.
+    r'|make (it|this|that) ((a (bit|little) )?(shorter|longer|punchier|'
+    r'simpler|snappier|clearer|tighter)|(a (bit|little) )?(more|less) '
+    r'(formal|informal|casual|concise|detailed|technical|professional|'
+    r'engaging|conversational|personal|punchy|friendly))[.!?]*\s*$)';
 
 /// Whole offers to revise the draft, phrased as an assistant speaks to its
 /// user. "Let me know if these changes have affected your team." and
