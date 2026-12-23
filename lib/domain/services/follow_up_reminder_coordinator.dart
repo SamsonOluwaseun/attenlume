@@ -257,10 +257,12 @@ class FollowUpReminderCoordinator {
 
       // A public alert already delivered stays in the tray when a future
       // replacement is scheduled, so a public-to-private change clears it
-      // first (Codex review round 14).
-      if (current.isPrivate &&
-          ((isTarget && targetBecamePrivate) ||
-              _knownScheduledIsPrivate[current.id] == false)) {
+      // first (Codex review round 14). So does a reminder time the user has
+      // just changed, so an obsolete due alert does not linger (round 17).
+      if ((isTarget && requestPermissionForTarget) ||
+          (current.isPrivate &&
+              ((isTarget && targetBecamePrivate) ||
+                  _knownScheduledIsPrivate[current.id] == false))) {
         await scheduler.cancel(current.id);
         _knownScheduledIsPrivate.remove(current.id);
       }

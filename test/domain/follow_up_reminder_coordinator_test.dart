@@ -1333,6 +1333,39 @@ void main() {
     expect(scheduleAt, greaterThan(cancelAt));
   });
 
+  test('P3-05 FR-ACT-08 moving a delivered reminder to the future clears the '
+      'old alert, while passive reconciliation leaves it (Codex review round '
+      '17)', () async {
+    final conf = await t.conference();
+    final act = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Moved reminder',
+      contactName: 'Sam Sample',
+      followUpText: 'Send brochure',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    await coordinator.rescheduleAllPending();
+    // The alert has fired and sits in the tray.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.clearLog();
+
+    final status = await coordinator.setReminder(
+      act.id,
+      DateTime.utc(2026, 11, 5, 9),
+    );
+    expect(status, ReminderScheduleStatus.scheduled);
+    final cancelAt = scheduler.events.indexOf('cancel:${act.id}');
+    final scheduleAt = scheduler.events.lastIndexOf('schedule:${act.id}');
+    expect(cancelAt, isNonNegative);
+    expect(scheduleAt, greaterThan(cancelAt));
+
+    // A passive pass does not cancel what is already scheduled.
+    scheduler.clearLog();
+    await coordinator.rescheduleAllPending();
+    expect(scheduler.events, isNot(contains('cancel:${act.id}')));
+  });
+
   test('P3-05 FR-ACT-08 setting a later overflow reminder requests permission '
       'once when imported reminders fill the window', () async {
     final conf = await t.conference();

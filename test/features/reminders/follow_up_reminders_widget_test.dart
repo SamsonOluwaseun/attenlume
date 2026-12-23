@@ -405,10 +405,13 @@ void main() {
         findsOneWidget,
       );
 
+      // Setting a reminder clears any delivered alert first (round 17), so
+      // count only what marking done cancels.
+      final cancelledBeforeDone = scheduler.cancelled.length;
       await tester.tap(find.byKey(const Key('follow-up-mark-done-button')));
       await tester.pumpAndSettle();
 
-      expect(scheduler.cancelled, [act.id]);
+      expect(scheduler.cancelled.skip(cancelledBeforeDone), [act.id]);
       expect(find.byKey(const Key('follow-up-done-label')), findsOneWidget);
     },
   );
