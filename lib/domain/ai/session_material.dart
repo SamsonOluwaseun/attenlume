@@ -55,6 +55,7 @@ class SessionMaterial {
     String? notesMd,
     List<CutRange> cuts = const [],
     Map<String, MaterialSegment>? segments,
+    Set<String> wholeSpansOnly = const {},
   }) {
     bool touchesCut(Duration start, Duration end) => cuts.any(
       (c) =>
@@ -90,7 +91,11 @@ class SessionMaterial {
         final span = document.machineSpans[i];
         if (placed != null &&
             placed.durationMs > 0 &&
-            span.start.inMilliseconds >= placed.durationMs) {
+            (span.start.inMilliseconds >= placed.durationMs ||
+                // A trimmed export keeps only speech wholly inside the
+                // recording (Codex review round 54).
+                (wholeSpansOnly.contains(document.segmentId) &&
+                    span.end.inMilliseconds > placed.durationMs))) {
           continue;
         }
         final start = span.start + offset;

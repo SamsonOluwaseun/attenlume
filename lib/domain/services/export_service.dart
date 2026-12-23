@@ -519,6 +519,9 @@ class ExportService {
     // timeline: a draft must not bring back speech from it (Codex review
     // round 53).
     final trimmedAway = <String, List<CutRange>>{};
+    // Segments a trimmed copy replaces, whose speech must end inside the
+    // recording to be exported (Codex review round 54).
+    final trimmedSegments = <String, Set<String>>{};
     final activityDocs = <(ExportedActivity, int)>[];
     var privateNotes = 0;
     var skipped = 0;
@@ -607,6 +610,9 @@ class ExportService {
             CutRangeMath.mergeOverlappingCutRanges(activeCuts),
           )) {
             trims[change.segment.id] = change;
+            if (!change.dropped) {
+              (trimmedSegments[a.id] ??= {}).add(change.segment.id);
+            }
             var at = 0;
             for (final piece in [
               ...change.keep,
@@ -861,6 +867,7 @@ class ExportService {
               activities: {for (final a in all) a.id: a},
               transcripts: store,
               trimmedAway: trimmedAway,
+              trimmedSegments: trimmedSegments,
             )
           : const [],
     );
@@ -1073,6 +1080,7 @@ class ExportService {
     required Map<String, Activity> activities,
     required TranscriptStore? transcripts,
     Map<String, List<CutRange>> trimmedAway = const {},
+    Map<String, Set<String>> trimmedSegments = const {},
   }) async {
     final WritingStore store;
     try {
@@ -1111,6 +1119,7 @@ class ExportService {
               cuts: cuts,
               transcripts: lookup,
               alsoRemoved: trimmedAway[id] ?? const [],
+              wholeSpansOnly: trimmedSegments[id] ?? const {},
             )).fingerprint;
           } on Object {
             return null;

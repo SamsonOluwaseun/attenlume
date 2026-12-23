@@ -938,6 +938,39 @@ void main() {
       expect(await written(ExportAudioMode.trimmed), isEmpty);
     });
 
+    test('P3-03 a draft using speech that runs past a trimmed recording is '
+        'not in a trimmed export (Codex review round 54)', () async {
+      final (id, keynote, _) = await conference();
+      final first = (await t.media.segmentsFor(keynote.id)).first;
+      final endMs = first.durationMs!;
+      await transcripts.saveOriginal(
+        TranscriptDocument(
+          activityId: keynote.id,
+          segmentId: first.id,
+          machineSpans: [
+            TranscriptSpan(
+              start: Duration(milliseconds: endMs - 1000),
+              end: Duration(milliseconds: endMs + 1000),
+              text: 'Words past the end.',
+            ),
+          ],
+          createdAt: DateTime.utc(2026, 11, 4, 12),
+          modelId: 'tiny-en',
+        ),
+      );
+      // Any cut in the recording makes the trimmed export replace it.
+      await t.cuts.add(keynote.id, startOffsetMs: 15000, endOffsetMs: 20000);
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      Future<List<String>> written(ExportAudioMode mode) async => [
+        for (final e in (await service.plan(
+          ExportRequest(conferenceId: id, audioMode: mode),
+        )).entries)
+          if (e.relativePath.contains('writing/')) e.relativePath,
+      ];
+      expect(await written(ExportAudioMode.original), hasLength(1));
+      expect(await written(ExportAudioMode.trimmed), isEmpty);
+    });
+
     test('P3-03 a draft saved before session material was recorded is left '
         'out (Codex review round 34)', () async {
       final (id, keynote, _) = await conference();

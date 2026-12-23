@@ -20,6 +20,7 @@ Future<SessionMaterial> currentSessionMaterial(
   required Future<List<TranscriptDocument>> Function(String activityId)
   transcripts,
   List<CutRange> alsoRemoved = const [],
+  Set<String> wholeSpansOnly = const {},
 }) async {
   final id = activity.id;
   final bookmarks = await media.bookmarksFor(id);
@@ -49,6 +50,7 @@ Future<SessionMaterial> currentSessionMaterial(
     // Audio an export leaves out besides the cuts, so speech it drops
     // makes the material differ (Codex review round 53).
     cuts: [...await cuts.activeFor(id), ...alsoRemoved],
+    wholeSpansOnly: wholeSpansOnly,
   );
 }
 
