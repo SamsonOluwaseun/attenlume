@@ -561,28 +561,36 @@ String writingPrompt(WritingContext context, List<String> lines) {
           }) ??
           '';
     }
-    // No whole sentence of the summary fits and its points went first:
-    // the first point comes back, to be shortened below if need be, so
-    // usable material is still written from (Codex review round 62).
-    if (b.summary.isEmpty && b.items.isEmpty && b.firstItem != null) {
-      b.addItem(b.firstItem!);
-    }
     // A points-only session kept one point; if that point alone is too
     // long it is shortened too, never sent over budget (Codex review
     // round 21).
-    while (total() > budget && b.items.length > 1) {
-      b.removeLastItem();
-    }
-    if (total() > budget && b.items.isNotEmpty) {
-      final full = b.items.single;
-      final best = _longestFitting(full, (candidate) {
-        b.replaceLastItem(candidate);
-        return total() <= budget;
-      }, minLength: full.indexOf(': ') + 2);
-      if (best == null) {
+    void fitItems() {
+      while (total() > budget && b.items.length > 1) {
         b.removeLastItem();
-      } else {
-        b.replaceLastItem(best);
+      }
+      if (total() > budget && b.items.isNotEmpty) {
+        final full = b.items.single;
+        final best = _longestFitting(full, (candidate) {
+          b.replaceLastItem(candidate);
+          return total() <= budget;
+        }, minLength: full.indexOf(': ') + 2);
+        if (best == null) {
+          b.removeLastItem();
+        } else {
+          b.replaceLastItem(best);
+        }
+      }
+    }
+
+    fitItems();
+    // Nothing left: each of the session's points and follow-ups is tried
+    // in turn, so one that fits is still written from (Codex review
+    // rounds 62 and 65).
+    if (empty(b)) {
+      for (final item in b.originalItems) {
+        b.addItem(item);
+        fitItems();
+        if (!empty(b)) break;
       }
     }
     return !empty(b);
@@ -622,7 +630,7 @@ String _oneLine(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
 
 class _Block {
   _Block(this.activityId, this.code, this.header, this.summary, this.items)
-    : firstItem = items.isEmpty ? null : items.first,
+    : originalItems = List.unmodifiable(items),
       _itemTokens = [for (final i in items) _lineTokens('$code $i')] {
     _itemTotal = _itemTokens.fold(0, (n, t) => n + t);
   }
@@ -635,9 +643,10 @@ class _Block {
   String summary;
   final List<String> items;
 
-  /// The session's first point or follow-up as given, so it can stand in
-  /// when nothing else of the session fits (Codex review round 62).
-  final String? firstItem;
+  /// The session's points and follow-ups as given, so one can stand in
+  /// when nothing else of the session fits (Codex review rounds 62 and
+  /// 65).
+  final List<String> originalItems;
   final List<int> _itemTokens;
   late int _itemTotal;
 

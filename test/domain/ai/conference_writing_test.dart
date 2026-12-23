@@ -226,6 +226,35 @@ void main() {
       expect(fitted.lines.any((l) => l.contains('SUMMARY')), isFalse);
     });
 
+    test('P3-03 a later point that fits is used when the summary and first '
+        'point cannot fit (Codex review round 65)', () {
+      const long =
+          'Teams that publish data products with owners, contracts and '
+          'service levels saw adoption rise steadily all year';
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          summary: SessionSummary(
+            activityId: 'a',
+            modelId: 'gemma',
+            createdAt: DateTime.utc(2026, 12, 1),
+            materialFingerprint: 'fp-a',
+            summary: '$long.',
+            // No sentence end inside, so it cannot be shortened.
+            points: [
+              SummaryItem(text: long, at: Duration.zero),
+              SummaryItem(text: 'Small teams win.', at: Duration.zero),
+            ],
+            followUps: [
+              SummaryItem(text: 'Book a follow-up.', at: Duration.zero),
+            ],
+          ),
+        ),
+      ], 22);
+      expect(fitted.sessionIds, ['a']);
+      expect(fitted.lines, contains('[S1] POINT: Small teams win.'));
+    });
+
     test('P3-03 a sentence that fits exactly is kept, not over-trimmed '
         '(Codex review round 64)', () {
       const first =
@@ -318,11 +347,11 @@ void main() {
       );
       expect(
         wholeSentences(
-          'Dr. Smith led it. Prof. Jones joined e.g. Acme. '
+          'Costs fell approx. 5 per cent. See Fig. 2 and e.g. Table 3. '
           'More later.',
-          30,
+          40,
         ),
-        'Dr. Smith led it.',
+        'Costs fell approx. 5 per cent.',
       );
       expect(wholeSentences('It grew. but only once. Next.', 12), isEmpty);
       final sources = [
