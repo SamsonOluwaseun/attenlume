@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../ai/conference_writing.dart';
 import '../ai/session_material.dart' show estimateTokens;
 import '../ai/text_generation_engine.dart';
@@ -208,15 +210,10 @@ class ConferenceWriter {
 
   /// [system] and [prompt] counted with the model's tokenizer, or null if
   /// counting fails, when the cautious estimate the fit used stands.
-  /// A token count no real tokenizer exceeds for prose: a token for every
-  /// non-ASCII code unit (Chinese, Japanese), one per two ASCII characters.
-  static int _cautiousTokens(String text) {
-    var ascii = 0;
-    for (final unit in text.codeUnits) {
-      if (unit < 0x80) ascii++;
-    }
-    return text.length - ascii + (ascii / 2).ceil();
-  }
+  /// An upper bound on any byte-level tokenizer's count: never more than a
+  /// token per UTF-8 byte, even with byte fallback (Codex review round 52).
+  /// A request that cannot fit under it is declined, not guessed.
+  static int _cautiousTokens(String text) => utf8.encode(text).length;
 
   Future<({int system, int prompt})?> _count(
     String system,

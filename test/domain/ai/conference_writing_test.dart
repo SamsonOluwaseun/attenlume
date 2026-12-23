@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:attenlume/domain/ai/conference_writing.dart';
 import 'package:attenlume/domain/ai/session_summary.dart';
@@ -730,31 +731,49 @@ void main() {
       expect(draft.text, 'Draft');
     });
 
-    test('P3-03 without the tokenizer, dense notes are still fitted to the '
-        'context (Codex review round 51)', () async {
-      final engine = FakeTextGenerationEngine(
-        respond: (_) => 'Draft',
-        contextTokens: 2048,
-      )..tokens = (_) => throw StateError('no tokenizer');
-      final dense = [
-        for (final id in ['a', 'b', 'c', 'd'])
-          source(id, summary: summaryOf(id, text: '会議' * 300)),
-      ];
-      await ConferenceWriter(engine: engine).write(
-        WritingKind.briefing,
-        conferenceId: 'conf-1',
-        context: context,
-        sources: dense,
-      );
-      final request = engine.requests.single;
-      // Counted as the real model would: a token per CJK character.
-      expect(
-        cjkTokens(request.system) +
-            cjkTokens(request.prompt) +
-            request.maxOutputTokens,
-        lessThanOrEqualTo(2048),
-      );
-    });
+    test(
+      'P3-03 without the tokenizer, dense notes are fitted under a byte '
+      'bound, or the write is declined (Codex review rounds 51 and 52)',
+      () async {
+        final dense = [
+          for (final id in ['a', 'b', 'c', 'd'])
+            source(id, summary: summaryOf(id, text: '会議' * 600)),
+        ];
+        final engine = FakeTextGenerationEngine(
+          respond: (_) => 'Draft',
+          contextTokens: 8192,
+        )..tokens = (_) => throw StateError('no tokenizer');
+        await ConferenceWriter(engine: engine).write(
+          WritingKind.briefing,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: dense,
+        );
+        final request = engine.requests.single;
+        // No tokenizer counts more than a token per UTF-8 byte.
+        expect(
+          utf8.encode(request.system).length +
+              utf8.encode(request.prompt).length +
+              request.maxOutputTokens,
+          lessThanOrEqualTo(8192),
+        );
+        // A context too small to size safely is declined, not guessed.
+        final small = FakeTextGenerationEngine(
+          respond: (_) => 'Draft',
+          contextTokens: 2048,
+        )..tokens = (_) => throw StateError('no tokenizer');
+        await expectLater(
+          ConferenceWriter(engine: small).write(
+            WritingKind.briefing,
+            conferenceId: 'conf-1',
+            context: context,
+            sources: dense,
+          ),
+          throwsStateError,
+        );
+        expect(small.requests, isEmpty);
+      },
+    );
 
     test('P3-03 very long goals are bounded, priority goals first, and '
         'never crowd the notes out (Codex review round 25)', () async {

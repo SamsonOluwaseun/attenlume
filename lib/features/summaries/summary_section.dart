@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -80,7 +81,10 @@ class _SummarySectionState extends ConsumerState<SummarySection> {
     super.didUpdateWidget(old);
     if (old.notesMd != widget.notesMd ||
         old.bookmarks != widget.bookmarks ||
-        old.cuts != widget.cuts) {
+        old.cuts != widget.cuts ||
+        // A recording removed, trimmed or moved changes which speech is
+        // used and where (Codex review round 52).
+        !mapEquals(old.segments, widget.segments)) {
       unawaited(_load());
     }
   }
