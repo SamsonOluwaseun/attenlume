@@ -249,7 +249,15 @@ final writingMaterialProvider =
               ),
             );
           }
-          if (material != null) {
+          if (material == null) {
+            // Read but failed: its privacy now is unknown, so drafts using
+            // it count as private until it can be read (Codex review round
+            // 38, as in exports).
+            if (!a.isPrivate &&
+                (summary != null || referenced.contains(a.id))) {
+              notesPrivateNowIds.add(a.id);
+            }
+          } else {
             currentFingerprints[a.id] = material.fingerprint;
             // Notes made private since a draft was written keep that draft
             // hidden from the public kinds (Codex review round 37).

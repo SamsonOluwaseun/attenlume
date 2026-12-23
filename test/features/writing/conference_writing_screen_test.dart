@@ -496,6 +496,7 @@ void main() {
     ActivityRepository activities,
     SummaryStore summaries, {
     void Function(String id)? onTranscripts,
+    Set<String> failing = const {},
   }) async {
     final container = ProviderContainer(
       overrides: [
@@ -509,6 +510,9 @@ void main() {
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
         summaryTranscriptsProvider.overrideWithValue((id) async {
           onTranscripts?.call(id);
+          if (failing.contains(id)) {
+            throw const FileSystemException('Transcripts unreadable');
+          }
           return const [];
         }),
       ],
@@ -543,6 +547,40 @@ void main() {
     expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
     expect(m.privateIds, contains(session.id));
   });
+
+  test(
+    'P3-03 material: a session used by a draft that cannot be read counts as '
+    'private (Codex review round 38)',
+    () async {
+      final activities = ActivityRepository(db);
+      final typeId = (await activities.types())
+          .firstWhere((t) => t.key == 'session')
+          .id;
+      final session = await activities.create(
+        conferenceId: conferenceId,
+        typeId: typeId,
+      );
+      final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+      addTearDown(() => temp.delete(recursive: true));
+      store.drafts[WritingKind.linkedin] = WritingDraft(
+        conferenceId: conferenceId,
+        kind: WritingKind.linkedin,
+        modelId: 'gemma',
+        createdAt: DateTime.utc(2026, 12, 22),
+        text: 'Post',
+        sourcesFingerprint: 'fp',
+        sessionIds: [session.id],
+        privateSessionIds: const [],
+      );
+      final m = await loadMaterial(
+        activities,
+        SummaryStore(temp),
+        failing: {session.id},
+      );
+      expect(m.notesPrivateNowIds, {session.id});
+      expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
+    },
+  );
 
   test('P3-03 material: sessions are only read when they have a summary or '
       'a saved draft used them (Codex review round 37)', () async {
