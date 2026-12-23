@@ -44,7 +44,7 @@ class ConferenceWriter {
     return answer < _minAnswerTokens ? _minAnswerTokens : answer;
   }
 
-  /// Throws [NothingToWriteFromException] without sources,
+  /// Throws [NothingToWriteFromException] without sources [kind] may use,
   /// [EmptyWritingException] for an empty answer and
   /// [TextGenerationCancelledException] after [cancel].
   Future<WritingDraft> write(
@@ -54,6 +54,15 @@ class ConferenceWriter {
     required List<WritingSource> sources,
     void Function(double progress)? onProgress,
   }) async {
+    // The public kinds never use private material, whoever calls this:
+    // private sessions and summaries that hold, or may hold, private
+    // thoughts are dropped here too (Codex review round 40).
+    sources = kind.allowsPrivate
+        ? sources
+        : [
+            for (final s in sources)
+              if (!s.isPrivate && !s.summary.mayHavePrivateNotes) s,
+          ];
     if (sources.isEmpty) throw const NothingToWriteFromException();
     _cancelled = false;
     final answer = answerTokensFor(kind);

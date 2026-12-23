@@ -279,6 +279,67 @@ void main() {
       );
     });
 
+    test(
+      'P3-03 the writer itself keeps private material out of the public '
+      'kinds, and the briefing still gets it (Codex review round 40)',
+      () async {
+        final private = WritingSource(
+          activityId: 'p',
+          title: 'Private chat',
+          summary: summaryOf('p', text: 'Secret plan.'),
+          isPrivate: true,
+        );
+        final thoughts = source(
+          't',
+          summary: summaryOf(
+            't',
+            text: 'My private view.',
+            hasPrivateNotes: true,
+          ),
+        );
+        final unknown = source(
+          'u',
+          summary: summaryOf('u', text: 'Unrecorded.', hasPrivateNotes: null),
+        );
+        final engine = FakeTextGenerationEngine(respond: (_) => 'Draft text.');
+        final post = await ConferenceWriter(engine: engine).write(
+          WritingKind.linkedin,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [source('a'), private, thoughts, unknown],
+        );
+        expect(post.sessionIds, ['a']);
+        for (final secret in [
+          'Secret plan.',
+          'My private view.',
+          'Unrecorded.',
+        ]) {
+          expect(engine.requests.single.prompt, isNot(contains(secret)));
+        }
+        await expectLater(
+          ConferenceWriter(
+            engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+          ).write(
+            WritingKind.blog,
+            conferenceId: 'conf-1',
+            context: context,
+            sources: [private, thoughts],
+          ),
+          throwsA(isA<NothingToWriteFromException>()),
+        );
+        final brief =
+            await ConferenceWriter(
+              engine: FakeTextGenerationEngine(respond: (_) => 'Brief.'),
+            ).write(
+              WritingKind.briefing,
+              conferenceId: 'conf-1',
+              context: context,
+              sources: [source('a'), private],
+            );
+        expect(brief.sessionIds, ['a', 'p']);
+      },
+    );
+
     test('P3-03 a boilerplate-only answer keeps the old draft: the writer '
         'refuses it (Codex review round 6)', () async {
       final writer = ConferenceWriter(
