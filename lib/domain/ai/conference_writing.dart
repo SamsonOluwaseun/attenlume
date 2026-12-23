@@ -429,7 +429,12 @@ String writingPrompt(WritingContext context, List<String> lines) {
   for (final cap in const [400, 200, 100]) {
     if (total() <= budget) break;
     for (final b in blocks) {
-      if (b.summary.length > cap) b.summary = wholeSentences(b.summary, cap);
+      if (b.summary.length <= cap) continue;
+      // A summary whose first sentence is longer than the cap stays whole:
+      // whole sessions are left out next instead, so a conference is never
+      // emptied by the cut (Codex review round 59).
+      final shorter = wholeSentences(b.summary, cap);
+      if (shorter.isNotEmpty) b.summary = shorter;
     }
   }
   // A session thinned down to its title alone gives the model nothing to

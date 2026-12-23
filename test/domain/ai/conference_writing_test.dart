@@ -206,6 +206,23 @@ void main() {
       expect(fitted.lines.last, endsWith('weekly.'));
     });
 
+    test('P3-03 summaries opening with a long sentence are kept whole and '
+        'sessions left out instead (Codex review round 59)', () {
+      const long =
+          'Teams that publish their data products with clear owners, '
+          'contracts and service levels saw adoption rise steadily over the '
+          'year and fewer incidents reported by downstream users.';
+      expect(long.length, greaterThan(100));
+      final sources = [
+        for (final id in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+          source(id, summary: summaryOf(id, text: long)),
+      ];
+      final fitted = fitWritingSources(sources, 200);
+      expect(fitted.sessionIds, isNotEmpty);
+      expect(fitted.leftOut, greaterThan(0));
+      expect(fitted.lines.where((l) => l.endsWith(long)), isNotEmpty);
+    });
+
     test('P3-03 summaries are shortened at whole sentences, so a figure or a '
         'qualification is never cut (Codex review round 58)', () {
       const claim =
