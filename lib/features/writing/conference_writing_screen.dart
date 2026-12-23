@@ -705,7 +705,7 @@ class _ConferenceWritingScreenState
         key: const Key('writing-label'),
         style: muted,
       ),
-      if (d.sessionIds.any(_material!.outOfDateIds.contains))
+      if (_material!.draftMayBeOutdated(d))
         Text(
           'A session this draft used has changed since, for example speech '
           'was cut. The draft may still include it. Check it, or make the '

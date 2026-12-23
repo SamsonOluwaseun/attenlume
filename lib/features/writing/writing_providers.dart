@@ -30,6 +30,7 @@ class WritingMaterial {
     this.privateNoteIds = const {},
     this.unreadableIds = const {},
     this.outOfDateIds = const {},
+    this.currentFingerprints,
   });
 
   final WritingContext context;
@@ -77,6 +78,25 @@ class WritingMaterial {
   /// be checked. No kind uses them: an old summary could repeat speech the
   /// user has since cut (Codex review round 33).
   final Set<String> outOfDateIds;
+
+  /// Each session's material fingerprint now, where it could be read; null
+  /// when not checked. A saved draft whose recorded fingerprints differ was
+  /// written from material that has changed since (Codex review round 35).
+  final Map<String, String>? currentFingerprints;
+
+  /// True when [draft] may hold material its sessions no longer have, for
+  /// example speech cut since: a session it used has changed, or the draft
+  /// did not record what it was written from. Exports leave it out.
+  bool draftMayBeOutdated(WritingDraft draft) {
+    if (draft.sessionIds.any(outOfDateIds.contains)) return true;
+    final now = currentFingerprints;
+    if (now == null) return false;
+    final recorded = draft.materialFingerprints;
+    if (recorded == null) return true;
+    return draft.sessionIds.any(
+      (id) => now[id] == null || now[id] != recorded[id],
+    );
+  }
 
   /// Sessions that exist now and are not private, with or without a summary
   /// (defaults to the sources). A draft is shown only when every session it
@@ -164,6 +184,7 @@ final writingMaterialProvider =
         final privateNoteIds = <String>{};
         final unreadableIds = <String>{};
         final outOfDateIds = <String>{};
+        final currentFingerprints = <String, String>{};
         final media = ref.read(mediaAssetRepositoryProvider);
         final cuts = ref.read(cutRangeRepositoryProvider);
         final transcripts = ref.read(summaryTranscriptsProvider);
@@ -179,6 +200,15 @@ final writingMaterialProvider =
           } else {
             publicIds.add(a.id);
           }
+          final current = await _fingerprint(
+            () => currentSessionMaterial(
+              a,
+              media: media,
+              cuts: cuts,
+              transcripts: transcripts,
+            ),
+          );
+          if (current != null) currentFingerprints[a.id] = current;
           try {
             final summary = await store.load(a.id);
             if (summary == null) {
@@ -195,15 +225,7 @@ final writingMaterialProvider =
               // 34).
               final private = a.isPrivate || summary.mayHavePrivateNotes;
               if (!a.isPrivate && private) privateNoteIds.add(a.id);
-              if (!await _isCurrent(
-                summary.materialFingerprint,
-                () => currentSessionMaterial(
-                  a,
-                  media: media,
-                  cuts: cuts,
-                  transcripts: transcripts,
-                ),
-              )) {
+              if (current != summary.materialFingerprint) {
                 outOfDateIds.add(a.id);
                 continue;
               }
@@ -246,19 +268,19 @@ final writingMaterialProvider =
           privateNoteIds: privateNoteIds,
           unreadableIds: unreadableIds,
           outOfDateIds: outOfDateIds,
+          currentFingerprints: currentFingerprints,
         );
       },
     );
 
-/// Whether a summary made from material with [fingerprint] still matches
-/// the session; false when the material cannot be read.
-Future<bool> _isCurrent(
-  String fingerprint,
+/// The session's material fingerprint now, or null when the material
+/// cannot be read (then no summary counts as current).
+Future<String?> _fingerprint(
   Future<SessionMaterial> Function() material,
 ) async {
   try {
-    return (await material()).fingerprint == fingerprint;
+    return (await material()).fingerprint;
   } on Object {
-    return false;
+    return null;
   }
 }

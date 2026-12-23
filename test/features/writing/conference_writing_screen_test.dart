@@ -401,6 +401,52 @@ void main() {
     );
   });
 
+  testWidgets('P3-03 a draft keeps its changed-session warning after the '
+      'summary is made again (Codex review round 35)', (tester) async {
+    WritingDraft withPrints(WritingKind kind, Map<String, String>? prints) =>
+        WritingDraft(
+          conferenceId: conferenceId,
+          kind: kind,
+          modelId: 'gemma',
+          createdAt: DateTime.utc(2026, 12, 22),
+          text: 'Text',
+          sourcesFingerprint: 'fp',
+          sessionIds: const ['s0', 's1'],
+          privateSessionIds: const [],
+          materialFingerprints: prints,
+        );
+    WritingMaterial now() => WritingMaterial(
+      context: const WritingContext(conferenceName: 'Samlytics'),
+      sources: [source('s0'), source('s1')],
+      withoutSummary: 0,
+      privateLeftOut: 0,
+      currentFingerprints: const {'s0': 'a', 's1': 'b-after-cut'},
+    );
+    // s1 changed since the briefing was written; the outline matches; the
+    // blog recorded nothing.
+    store.drafts[WritingKind.briefing] = withPrints(WritingKind.briefing, {
+      's0': 'a',
+      's1': 'b',
+    });
+    store.drafts[WritingKind.outline] = withPrints(WritingKind.outline, {
+      's0': 'a',
+      's1': 'b-after-cut',
+    });
+    store.drafts[WritingKind.blog] = withPrints(WritingKind.blog, null);
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: now(),
+    );
+    expect(find.byKey(const Key('writing-out-of-date')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-out-of-date')), findsNothing);
+    await tester.tap(find.byKey(const Key('writing-kind-blog')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-out-of-date')), findsOneWidget);
+  });
+
   test('P3-03 material: a summary made before the session changed is not '
       'used by any kind (Codex review round 33)', () async {
     final activities = ActivityRepository(db);
