@@ -696,6 +696,37 @@ void main() {
     expect(m.currentFingerprints!.keys, unorderedEquals(read));
   });
 
+  test('P3-03 material: when a saved draft cannot be read, every session '
+      'is checked (Codex review round 48)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final session = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    await activities.update(
+      session.id,
+      ActivitiesCompanion(
+        notesMd: Value(formatQuickThought('My view.', isPrivate: true)),
+      ),
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    store.failLoad.add(WritingKind.linkedin);
+    final read = <String>[];
+    final m = await loadMaterial(
+      activities,
+      SummaryStore(temp),
+      onTranscripts: read.add,
+    );
+    expect(read, [session.id]);
+    expect(m.notesPrivateNowIds, {session.id});
+    expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
+    store.failLoad.clear();
+  });
+
   test('P3-03 material: a summary with private thoughts keeps the session '
       'private after it goes out of date (Codex review round 34)', () async {
     final activities = ActivityRepository(db);

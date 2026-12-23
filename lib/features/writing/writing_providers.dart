@@ -216,6 +216,10 @@ final writingMaterialProvider =
         // Sessions a saved draft used: their material is checked even
         // without a summary, so an old draft can be judged (round 37).
         final referenced = <String>{};
+        // A draft that could not be read now may read later, so its
+        // sessions are unknown: check every session then (Codex review
+        // round 48).
+        var checkAll = false;
         try {
           final drafts = await ref.read(writingStoreProvider)();
           for (final kind in WritingKind.values) {
@@ -224,11 +228,13 @@ final writingMaterialProvider =
               if (draft != null) referenced.addAll(draft.sessionIds);
             } on Object {
               // An unreadable draft is reported by the screen.
+              checkAll = true;
             }
           }
         } on Object {
-          // No drafts to check.
+          checkAll = true;
         }
+        if (checkAll) referenced.addAll([for (final a in activities) a.id]);
         for (final a in activities) {
           if (a.isPrivate) {
             private++;
