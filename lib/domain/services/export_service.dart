@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../data/ai/summary_store.dart';
 import '../../data/ai/writing_store.dart';
 import '../../data/filesystem/cuts_manifest.dart';
 import '../../data/filesystem/export_space.dart';
@@ -427,6 +428,7 @@ class ExportService {
     this.transcriptStore,
     this.plannedSessions,
     this.writingStore,
+    this.summaryStore,
   });
 
   final ConferenceRepository conferences;
@@ -456,6 +458,11 @@ class ExportService {
   /// Saved writing drafts (P3-03). Null leaves them out. Only read for
   /// exports with notes and details; reading never loads a model.
   final Future<WritingStore> Function()? writingStore;
+
+  /// Saved session summaries, read only to check a draft's sessions for
+  /// private notes, as the writing screen does. Null treats every public
+  /// session in a draft as possibly holding private notes.
+  final Future<SummaryStore> Function()? summaryStore;
 
   /// Calendar days (conference timezone) that have activities, for the
   /// one-day scope.
@@ -1042,6 +1049,32 @@ class ExportService {
     } on Object {
       return const [];
     }
+    SummaryStore? summaries;
+    try {
+      summaries = await summaryStore?.call();
+    } on Object {
+      summaries = null;
+    }
+    // Whether a public session's current summary holds, or may hold,
+    // private notes; one that cannot be read counts as private, as does
+    // every session when summaries cannot be checked (Codex review round
+    // 31, matching the writing screen).
+    final noteChecks = <String, bool>{};
+    Future<bool> privateNotes(String id) async {
+      if (noteChecks[id] case final known?) return known;
+      bool result;
+      if (summaries == null) {
+        result = true;
+      } else {
+        try {
+          result = (await summaries.load(id))?.mayHavePrivateNotes ?? false;
+        } on Object {
+          result = true;
+        }
+      }
+      return noteChecks[id] = result;
+    }
+
     final drafts = <ExportedWritingDraft>[];
     for (final kind in WritingKind.values) {
       WritingDraft? draft;
@@ -1054,8 +1087,12 @@ class ExportService {
       // Private sessions, and public ones whose summaries held private
       // thoughts or reflections, as recorded in the draft; a draft from
       // before that record counts as private (Codex review round 29).
-      final usesPrivate =
+      var usesPrivate =
           draft.sessionIds.any(privateIds.contains) || draft.mayUsePrivate;
+      for (final id in draft.sessionIds) {
+        if (usesPrivate) break;
+        usesPrivate = await privateNotes(id);
+      }
       if (usesPrivate && (!kind.allowsPrivate || !includePrivate)) continue;
       drafts.add(ExportedWritingDraft(draft, usesPrivate: usesPrivate));
     }

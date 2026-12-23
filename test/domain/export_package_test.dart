@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:attenlume/app/app_version.dart';
+import 'package:attenlume/data/ai/summary_store.dart';
 import 'package:attenlume/data/ai/writing_store.dart';
 import 'package:attenlume/data/filesystem/export_writer.dart';
 import 'package:attenlume/data/filesystem/folder_export.dart';
@@ -18,6 +19,7 @@ import 'package:path/path.dart' as p;
 
 import '../fixtures/fake_free_space_probe.dart';
 import '../fixtures/fixtures.dart';
+import 'ai/conference_writing_test.dart' show summaryOf;
 
 Future<ExportWriteResult> _inlineWriter(
   ExportWritePlan plan, {
@@ -659,7 +661,10 @@ void main() {
   });
 
   group('P3-03 writing drafts in exports (owner decision)', () {
+    late SummaryStore summaries;
+
     setUp(() {
+      summaries = SummaryStore(Directory(p.join(temp.path, 'summaries')));
       service = ExportService(
         conferences: t.conferences,
         activities: t.activities,
@@ -673,6 +678,7 @@ void main() {
         writer: _inlineWriter,
         clock: t.clock.call,
         writingStore: () async => WritingStore(mediaRoot),
+        summaryStore: () async => summaries,
       );
     });
 
@@ -796,6 +802,32 @@ void main() {
       ]);
       expect(withPrivate['writing/briefing.md'], contains('Keep it internal'));
     });
+
+    test(
+      'P3-03 a draft is held back when its session\'s summary now holds '
+      'private thoughts, as on the writing screen (Codex review round 31)',
+      () async {
+        final (id, keynote, _) = await conference();
+        await save(id, WritingKind.briefing, 'Clean brief.', [keynote.id]);
+        await save(id, WritingKind.linkedin, 'Clean post.', [keynote.id]);
+        expect(
+          generatedTexts(await export(id)).keys
+              .where((k) => k.startsWith('writing/')),
+          ['writing/briefing.md', 'writing/linkedin.md'],
+        );
+        await summaries.save(summaryOf(keynote.id, hasPrivateNotes: true));
+        expect(
+          generatedTexts(await export(id)).keys
+              .where((k) => k.startsWith('writing/')),
+          isEmpty,
+        );
+        expect(
+          generatedTexts(await export(id, includePrivate: true)).keys
+              .where((k) => k.startsWith('writing/')),
+          ['writing/briefing.md'],
+        );
+      },
+    );
 
     test('P3-03 a draft saved before private material was recorded counts '
         'as private (Codex review round 29)', () async {
