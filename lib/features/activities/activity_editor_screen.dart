@@ -403,7 +403,8 @@ class _ActivityEditorScreenState extends ConsumerState<ActivityEditorScreen> {
 
       if (mounted) {
         if (scheduleStatus == ReminderScheduleStatus.permissionDenied ||
-            scheduleStatus == ReminderScheduleStatus.scheduled) {
+            scheduleStatus == ReminderScheduleStatus.scheduled ||
+            scheduleStatus == ReminderScheduleStatus.queued) {
           ref.invalidate(followUpNotificationPermissionProvider);
         }
         switch (scheduleStatus) {

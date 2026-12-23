@@ -183,12 +183,38 @@ class FollowUpReminderCoordinator {
     var sawUnsupported = false;
     var stopNonTargetScheduling = false;
 
+    final targetInOverflow =
+        targetActivityId != null &&
+        initialOverflow.any((item) => item.id == targetActivityId);
+    var permissionRequestedForOverflow = false;
+    var forceRescheduleWindow = false;
+    if (requestPermissionForTarget && targetInOverflow) {
+      final permitted = await scheduler.hasPermission();
+      if (permitted != true) {
+        permissionRequestedForOverflow = true;
+        final granted = await scheduler.requestPermission();
+        if (granted == true) {
+          forceRescheduleWindow = true;
+        } else if (granted == false) {
+          sawPermissionDenied = true;
+          stopNonTargetScheduling = true;
+          for (final id in initialWindowIds) {
+            _knownScheduledIsPrivate.remove(id);
+          }
+        } else {
+          sawUnsupported = true;
+          stopNonTargetScheduling = true;
+        }
+      }
+    }
+
     Future<void> processCandidate(
       Activity candidate, {
       required bool isTarget,
     }) async {
       final needsSchedule =
           forceRescheduleAll ||
+          forceRescheduleWindow ||
           isTarget ||
           forceRescheduleIds.contains(candidate.id) ||
           !_knownScheduledIsPrivate.containsKey(candidate.id) ||
@@ -241,7 +267,10 @@ class FollowUpReminderCoordinator {
 
       final status = await scheduler.schedule(
         current,
-        requestPermission: isTarget && requestPermissionForTarget,
+        requestPermission:
+            isTarget &&
+            requestPermissionForTarget &&
+            !permissionRequestedForOverflow,
       );
       if (isTarget) {
         targetStatus = status;
@@ -312,8 +341,28 @@ class FollowUpReminderCoordinator {
         } else if (sawUnsupported) {
           resolvedTargetStatus = ReminderScheduleStatus.unsupported;
         } else if (requestPermissionForTarget &&
+            !permissionRequestedForOverflow &&
             await scheduler.hasPermission() == false) {
           resolvedTargetStatus = ReminderScheduleStatus.permissionDenied;
+        } else if (permissionRequestedForOverflow) {
+          final fresh = await activities.get(targetActivityId);
+          if (fresh == null) {
+            resolvedTargetStatus = ReminderScheduleStatus.unsupported;
+          } else {
+            final conf = await conferences.get(fresh.conferenceId);
+            final reminder = fresh.followUpReminderUtc;
+            if (conf == null ||
+                conf.isArchived ||
+                fresh.followUpDone ||
+                !hasFollowUpAction(fresh) ||
+                reminder == null) {
+              resolvedTargetStatus = ReminderScheduleStatus.savedWithoutAlert;
+            } else if (!reminder.toUtc().isAfter(clock().toUtc())) {
+              resolvedTargetStatus = ReminderScheduleStatus.expired;
+            } else {
+              resolvedTargetStatus = ReminderScheduleStatus.queued;
+            }
+          }
         } else {
           resolvedTargetStatus = ReminderScheduleStatus.queued;
         }

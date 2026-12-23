@@ -41,6 +41,8 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
   final cancelled = <String>[];
   final events = <String>[];
   final activeScheduledIds = <String>{};
+  int permissionRequestCount = 0;
+  Future<bool?> Function()? onRequestPermission;
   Future<void> Function(Activity activity)? onSchedule;
   final _taps = StreamController<FollowUpNotificationTap>.broadcast();
 
@@ -58,6 +60,23 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
       scheduleResult != ReminderScheduleStatus.permissionDenied;
 
   @override
+  Future<bool?> requestPermission() async {
+    permissionRequestCount++;
+    events.add('requestPermission');
+    final hook = onRequestPermission;
+    if (hook != null) {
+      final granted = await hook();
+      if (granted == true) {
+        scheduleResult = ReminderScheduleStatus.scheduled;
+      } else if (granted == false) {
+        scheduleResult = ReminderScheduleStatus.permissionDenied;
+      }
+      return granted;
+    }
+    return scheduleResult != ReminderScheduleStatus.permissionDenied;
+  }
+
+  @override
   Future<ReminderScheduleStatus> schedule(
     Activity activity, {
     bool requestPermission = false,
@@ -68,7 +87,11 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
     }
     scheduled.add((activity, requestPermission));
     events.add('schedule:${activity.id}');
-    activeScheduledIds.add(activity.id);
+    if (scheduleResult == ReminderScheduleStatus.scheduled) {
+      activeScheduledIds.add(activity.id);
+    } else {
+      activeScheduledIds.remove(activity.id);
+    }
     return scheduleResult;
   }
 
@@ -83,6 +106,7 @@ class FakeFollowUpReminderScheduler implements FollowUpReminderScheduler {
     scheduled.clear();
     cancelled.clear();
     events.clear();
+    permissionRequestCount = 0;
   }
 
   Future<void> dispose() => _taps.close();
@@ -1307,5 +1331,83 @@ void main() {
     final scheduleAt = scheduler.events.indexOf('schedule:${act.id}');
     expect(cancelAt, isNonNegative);
     expect(scheduleAt, greaterThan(cancelAt));
+  });
+
+  test('P3-05 FR-ACT-08 setting a later overflow reminder requests permission '
+      'once when imported reminders fill the window', () async {
+    final conf = await t.conference();
+    final capped = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 2,
+    );
+    scheduler.scheduleResult = ReminderScheduleStatus.permissionDenied;
+
+    final imported1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Imported 1',
+      followUpText: 'Follow up 1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 11, 0),
+    );
+    final imported2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Imported 2',
+      followUpText: 'Follow up 2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 12, 0),
+    );
+    final later = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Later user reminder',
+      followUpText: 'Send proposal',
+    );
+    final later2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Second later reminder',
+      followUpText: 'Send pricing',
+    );
+
+    await capped.onConferenceRestored(conf.id);
+    expect(scheduler.permissionRequestCount, 0);
+    expect(scheduler.scheduled.where((e) => e.$2), isEmpty);
+    expect(scheduler.activeScheduledIds, isEmpty);
+
+    // Case A: user refuses permission.
+    scheduler.clearLog();
+    scheduler.onRequestPermission = () async => false;
+    final deniedStatus = await capped.setReminder(
+      later.id,
+      DateTime.utc(2026, 11, 4, 13, 0),
+    );
+    expect(deniedStatus, ReminderScheduleStatus.permissionDenied);
+    expect(scheduler.permissionRequestCount, 1);
+    expect(scheduler.scheduled.where((e) => e.$2), isEmpty);
+    expect(scheduler.activeScheduledIds, isEmpty);
+
+    // Case B: user grants permission; in-window imported reminders get scheduled.
+    scheduler.clearLog();
+    scheduler.onRequestPermission = () async => true;
+    final grantedStatus = await capped.setReminder(
+      later.id,
+      DateTime.utc(2026, 11, 4, 14, 0),
+    );
+    expect(grantedStatus, ReminderScheduleStatus.queued);
+    expect(scheduler.permissionRequestCount, 1);
+    expect(scheduler.scheduled.where((e) => e.$2), isEmpty);
+    expect(scheduler.activeScheduledIds, {imported1.id, imported2.id});
+
+    // Case C: permission already granted; no second prompt.
+    scheduler.clearLog();
+    final alreadyGrantedStatus = await capped.setReminder(
+      later2.id,
+      DateTime.utc(2026, 11, 4, 15, 0),
+    );
+    expect(alreadyGrantedStatus, ReminderScheduleStatus.queued);
+    expect(scheduler.permissionRequestCount, 0);
   });
 }

@@ -746,4 +746,47 @@ void main() {
       NotificationVisibility.private,
     );
   });
+
+  test('P3-05 FR-ACT-08 requestPermission prompts on Android when disabled, '
+      'respects disabled channel without prompting, and returns null when '
+      'unsupported', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final android = _FakeAndroidNotificationsPlugin()
+      ..notificationsEnabled = false
+      ..requestPermissionResult = false;
+    plugin.androidPlugin = android;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      isAndroid: true,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(scheduler.dispose);
+
+    expect(await scheduler.requestPermission(), isFalse);
+    expect(android.requestPermissionCalls, 1);
+
+    android.requestPermissionResult = true;
+    expect(await scheduler.requestPermission(), isTrue);
+    expect(android.requestPermissionCalls, 2);
+
+    android
+      ..notificationsEnabled = true
+      ..channels = const [
+        AndroidNotificationChannel(
+          LocalFollowUpReminderScheduler.channelId,
+          LocalFollowUpReminderScheduler.channelName,
+          importance: Importance.none,
+        ),
+      ];
+    expect(await scheduler.requestPermission(), isFalse);
+    expect(android.requestPermissionCalls, 2);
+
+    final desktopScheduler = LocalFollowUpReminderScheduler(
+      plugin: _FakeNotificationsPlugin(),
+      isAndroid: false,
+      clock: () => DateTime.utc(2026, 11, 4, 10, 0),
+    );
+    addTearDown(desktopScheduler.dispose);
+    expect(await desktopScheduler.requestPermission(), isNull);
+  });
 }

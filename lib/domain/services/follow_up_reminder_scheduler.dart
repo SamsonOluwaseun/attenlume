@@ -49,6 +49,13 @@ abstract interface class FollowUpReminderScheduler {
   /// Returns `null` when permission cannot be queried on this platform.
   Future<bool?> hasPermission();
 
+  /// Requests OS notification permission if not yet granted (Android 13+ / iOS).
+  ///
+  /// Returns `true` when notifications are permitted, `false` when denied (or
+  /// when the Android reminder channel is disabled), or `null` when
+  /// notifications are unsupported on this platform. Never throws.
+  Future<bool?> requestPermission();
+
   /// Schedules (or replaces) the notification for [activity].
   ///
   /// When [requestPermission] is true, asks the OS for notification permission
@@ -77,6 +84,9 @@ class NoopFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<bool?> hasPermission() async => null;
+
+  @override
+  Future<bool?> requestPermission() async => null;
 
   @override
   Future<ReminderScheduleStatus> schedule(

@@ -33,6 +33,7 @@ import '../../fixtures/fixtures.dart';
 class _WidgetFakeScheduler implements FollowUpReminderScheduler {
   ReminderScheduleStatus status = ReminderScheduleStatus.scheduled;
   bool? permission = true;
+  int permissionRequestCount = 0;
   final scheduled = <Activity>[];
   final cancelled = <String>[];
   final requestPermissionFlags = <bool>[];
@@ -49,6 +50,12 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<bool?> hasPermission() async => permission;
+
+  @override
+  Future<bool?> requestPermission() async {
+    permissionRequestCount++;
+    return permission;
+  }
 
   @override
   Future<ReminderScheduleStatus> schedule(
@@ -89,6 +96,12 @@ class _ResumeFakeScheduler implements FollowUpReminderScheduler {
   @override
   Future<bool?> hasPermission() async {
     hasPermissionCalls++;
+    return permission;
+  }
+
+  @override
+  Future<bool?> requestPermission() async {
+    requestPermissionFlags.add(true);
     return permission;
   }
 
@@ -262,6 +275,9 @@ class _StartupTapFakeScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<bool?> hasPermission() async => true;
+
+  @override
+  Future<bool?> requestPermission() async => true;
 
   @override
   Future<ReminderScheduleStatus> schedule(
