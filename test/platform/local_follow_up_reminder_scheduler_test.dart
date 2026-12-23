@@ -56,7 +56,11 @@ class _FakeNotificationsPlugin extends Fake
   bool throwOnCancel = false;
   Object? throwOnSchedule;
   Object? throwOnPendingRequests;
+  Object? throwOnActiveNotifications;
   List<PendingNotificationRequest> pendingRequests = const [];
+  List<ActiveNotification> activeNotifications = const [];
+  bool syncPendingStore = false;
+  final Map<int, PendingNotificationRequest> _pendingById = {};
   AndroidFlutterLocalNotificationsPlugin? androidPlugin;
   DidReceiveNotificationResponseCallback? onResponse;
   NotificationAppLaunchDetails? launchDetails;
@@ -125,6 +129,9 @@ class _FakeNotificationsPlugin extends Fake
       payload: payload,
       matchDateTimeComponents: matchDateTimeComponents,
     ));
+    if (syncPendingStore) {
+      _pendingById[id] = PendingNotificationRequest(id, title, body, payload);
+    }
   }
 
   @override
@@ -133,6 +140,12 @@ class _FakeNotificationsPlugin extends Fake
     if (throwOnCancel) {
       throw PlatformException(code: 'denied');
     }
+    if (syncPendingStore) {
+      _pendingById.remove(id);
+      activeNotifications = activeNotifications
+          .where((n) => n.id != id)
+          .toList();
+    }
   }
 
   @override
@@ -140,7 +153,15 @@ class _FakeNotificationsPlugin extends Fake
     if (throwOnPendingRequests != null) {
       throw throwOnPendingRequests!;
     }
-    return pendingRequests;
+    return syncPendingStore ? _pendingById.values.toList() : pendingRequests;
+  }
+
+  @override
+  Future<List<ActiveNotification>> getActiveNotifications() async {
+    if (throwOnActiveNotifications != null) {
+      throw throwOnActiveNotifications!;
+    }
+    return activeNotifications;
   }
 }
 
@@ -1020,5 +1041,200 @@ void main() {
     expect(received, const [
       FollowUpNotificationTap(conferenceId: 'conf-1', activityId: 'act-1'),
     ]);
+  });
+
+  test('P3-05 FR-ACT-08 colliding activities keep two scheduled notifications, '
+      'cancel independently, and both appear in pendingActivityIds', () async {
+    const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+    const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+    expect(followUpNotificationId(collidingA), 497348796);
+    expect(followUpNotificationId(collidingB), 497348796);
+
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+    final plugin = _FakeNotificationsPlugin()..syncPendingStore = true;
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final actA = _activity(
+      collidingA,
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final actB = _activity(
+      collidingB,
+      reminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+
+    expect(await scheduler.schedule(actA), ReminderScheduleStatus.scheduled);
+    expect(await scheduler.schedule(actB), ReminderScheduleStatus.scheduled);
+
+    final idA = plugin.scheduledCalls[0].id;
+    final idB = plugin.scheduledCalls[1].id;
+    expect(idA, 497348796);
+    expect(idB, 497348797);
+    expect(idB, isNot(idA));
+    expect(idB, isNot(followUpTopUpNotificationId));
+    expect(idB, isNot(1001));
+    expect(idB, greaterThanOrEqualTo(100000));
+
+    final pending = await plugin.pendingNotificationRequests();
+    expect(pending, hasLength(2));
+    expect(await scheduler.pendingActivityIds(), {collidingA, collidingB});
+
+    // Rescheduling the second activity reuses its probed ID.
+    final actBUpdated = _activity(
+      collidingB,
+      reminderUtc: DateTime.utc(2026, 11, 6, 10, 0),
+    );
+    expect(
+      await scheduler.schedule(actBUpdated),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(plugin.scheduledCalls.last.id, 497348797);
+    expect(await plugin.pendingNotificationRequests(), hasLength(2));
+
+    // Cancelling the first leaves the second intact.
+    await scheduler.cancel(collidingA);
+    expect(plugin.cancelledIds, [497348796]);
+    final afterCancelA = await plugin.pendingNotificationRequests();
+    expect(afterCancelA, hasLength(1));
+    expect(afterCancelA.single.id, 497348797);
+    expect(await scheduler.pendingActivityIds(), {collidingB});
+
+    // Reverse order on a fresh plugin: cancelling the second must not touch the first.
+    final plugin2 = _FakeNotificationsPlugin()..syncPendingStore = true;
+    final scheduler2 = LocalFollowUpReminderScheduler(
+      plugin: plugin2,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler2.dispose);
+
+    expect(await scheduler2.schedule(actA), ReminderScheduleStatus.scheduled);
+    expect(await scheduler2.schedule(actB), ReminderScheduleStatus.scheduled);
+    expect(plugin2.scheduledCalls[0].id, 497348796);
+    expect(plugin2.scheduledCalls[1].id, 497348797);
+
+    await scheduler2.cancel(collidingB);
+    expect(plugin2.cancelledIds, [497348797]);
+    final afterCancelB = await plugin2.pendingNotificationRequests();
+    expect(afterCancelB, hasLength(1));
+    expect(afterCancelB.single.id, 497348796);
+    expect(await scheduler2.pendingActivityIds(), {collidingA});
+  });
+
+  test('P3-05 FR-ACT-08 colliding active delivered notification is avoided on '
+      'schedule and preserved when cancelling the other activity', () async {
+    const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+    const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+    final plugin = _FakeNotificationsPlugin()
+      ..syncPendingStore = true
+      ..activeNotifications = [
+        ActiveNotification(
+          id: 497348796,
+          title: 'Follow up: A',
+          body: 'A',
+          payload: encodeFollowUpPayload(
+            conferenceId: 'conf-1',
+            activityId: collidingA,
+          ),
+        ),
+      ];
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final actB = _activity(
+      collidingB,
+      reminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+    expect(await scheduler.schedule(actB), ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls.single.id, 497348797);
+
+    await scheduler.cancel(collidingB);
+    expect(plugin.cancelledIds, [497348797]);
+    expect(plugin.activeNotifications.map((n) => n.id), [497348796]);
+
+    // Scheduling B again still avoids A's active alert; cancelling A clears 497348796
+    // without touching B at 497348797.
+    expect(await scheduler.schedule(actB), ReminderScheduleStatus.scheduled);
+    expect(plugin.scheduledCalls.last.id, 497348797);
+    plugin.cancelledIds.clear();
+
+    await scheduler.cancel(collidingA);
+    expect(plugin.cancelledIds, [497348796]);
+    expect(plugin.activeNotifications, isEmpty);
+    final remaining = await plugin.pendingNotificationRequests();
+    expect(remaining.map((r) => r.id), [497348797]);
+  });
+
+  test('P3-05 FR-ACT-08 schedule and cancel fall back to hash id without '
+      'throwing when OS listing fails', () async {
+    const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+    const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+
+    // Case A: Both pendingNotificationRequests and getActiveNotifications fail.
+    final pluginAllFail = _FakeNotificationsPlugin()
+      ..throwOnPendingRequests = PlatformException(code: 'pending_failed')
+      ..throwOnActiveNotifications = UnimplementedError('no active list');
+    final schedulerAllFail = LocalFollowUpReminderScheduler(
+      plugin: pluginAllFail,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(schedulerAllFail.dispose);
+
+    final actA = _activity(
+      collidingA,
+      reminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final actB = _activity(
+      collidingB,
+      reminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+
+    expect(
+      await schedulerAllFail.schedule(actA),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(pluginAllFail.scheduledCalls.single.id, 497348796);
+    await schedulerAllFail.cancel(collidingA);
+    expect(pluginAllFail.cancelledIds, [497348796]);
+
+    // Case B: Only getActiveNotifications fails while pending list works.
+    final pluginActiveFail = _FakeNotificationsPlugin()
+      ..syncPendingStore = true
+      ..throwOnActiveNotifications = UnimplementedError('no active list');
+    final schedulerActiveFail = LocalFollowUpReminderScheduler(
+      plugin: pluginActiveFail,
+      permissionCheck: ({required requestPermission}) async => true,
+      clock: () => now,
+    );
+    addTearDown(schedulerActiveFail.dispose);
+
+    expect(
+      await schedulerActiveFail.schedule(actA),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(
+      await schedulerActiveFail.schedule(actB),
+      ReminderScheduleStatus.scheduled,
+    );
+    expect(pluginActiveFail.scheduledCalls[0].id, 497348796);
+    expect(pluginActiveFail.scheduledCalls[1].id, 497348797);
+
+    await schedulerActiveFail.cancel(collidingB);
+    expect(pluginActiveFail.cancelledIds, [497348797]);
+    final remaining = await pluginActiveFail.pendingNotificationRequests();
+    expect(remaining.map((r) => r.id), [497348796]);
   });
 }

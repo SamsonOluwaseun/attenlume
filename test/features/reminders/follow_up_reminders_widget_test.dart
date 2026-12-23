@@ -234,6 +234,9 @@ class _RecordingNotificationsPlugin extends Fake
   @override
   Future<List<PendingNotificationRequest>>
   pendingNotificationRequests() async => const [];
+
+  @override
+  Future<List<ActiveNotification>> getActiveNotifications() async => const [];
 }
 
 class _GatedConferenceRepository extends ConferenceRepository {

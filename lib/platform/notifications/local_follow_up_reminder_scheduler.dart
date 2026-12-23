@@ -315,8 +315,13 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         return ReminderScheduleStatus.expired;
       }
 
+      final existing = await _listExistingNotifications();
+      final notificationId = existing == null
+          ? followUpNotificationId(activity.id)
+          : resolveFollowUpNotificationId(activity.id, existing);
+
       await _plugin.zonedSchedule(
-        id: followUpNotificationId(activity.id),
+        id: notificationId,
         scheduledDate: scheduledDate,
         notificationDetails: _notificationDetails,
         // Play policy: inexact alarms only; no SCHEDULE_EXACT_ALARM /
@@ -338,6 +343,33 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     }
   }
 
+  Future<List<FollowUpNotificationEntry>?> _listExistingNotifications() async {
+    var listedAny = false;
+    final entries = <FollowUpNotificationEntry>[];
+    try {
+      final pending = await _plugin.pendingNotificationRequests();
+      listedAny = true;
+      for (final request in pending) {
+        entries.add((id: request.id, payload: request.payload));
+      }
+    } on Object {
+      // Ignore pending-list failures; active notifications or hash fallback still apply.
+    }
+    try {
+      final active = await _plugin.getActiveNotifications();
+      listedAny = true;
+      for (final notification in active) {
+        final id = notification.id;
+        if (id != null) {
+          entries.add((id: id, payload: notification.payload));
+        }
+      }
+    } on Object {
+      // Unsupported or unavailable on this platform; proceed with what we have.
+    }
+    return listedAny ? entries : null;
+  }
+
   Future<void> _bestEffortCancel(String activityId) async {
     try {
       await cancel(activityId);
@@ -350,18 +382,24 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   Future<void> cancel(String activityId) async {
     await initialize();
     if (!_initialized) return;
-    try {
-      await _plugin.cancel(id: followUpNotificationId(activityId));
-    } on MissingPluginException {
-      // Unsupported in this environment.
-    } on UnsupportedError {
-      // Unsupported in this environment.
-    } on PlatformException {
-      // Keep the app usable even if the OS notification store rejects cancel.
-    } on ArgumentError {
-      // Ignore invalid notification state on desktop.
-    } on Object {
-      // Ignore best-effort cancel errors.
+    final existing = await _listExistingNotifications();
+    final idsToCancel = existing == null
+        ? [followUpNotificationId(activityId)]
+        : resolveFollowUpCancelIds(activityId, existing);
+    for (final id in idsToCancel) {
+      try {
+        await _plugin.cancel(id: id);
+      } on MissingPluginException {
+        // Unsupported in this environment.
+      } on UnsupportedError {
+        // Unsupported in this environment.
+      } on PlatformException {
+        // Keep the app usable even if the OS notification store rejects cancel.
+      } on ArgumentError {
+        // Ignore invalid notification state on desktop.
+      } on Object {
+        // Ignore best-effort cancel errors.
+      }
     }
   }
 
@@ -446,13 +484,13 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       final requests = await _plugin.pendingNotificationRequests();
       final ids = <String>{};
       for (final request in requests) {
-        if (request.id == followUpTopUpNotificationId ||
+        if (!isFollowUpNotificationId(request.id) ||
+            request.id == followUpTopUpNotificationId ||
             isFollowUpTopUpPayload(request.payload)) {
           continue;
         }
         final tap = decodeFollowUpPayload(request.payload);
         if (tap == null) continue;
-        if (request.id != followUpNotificationId(tap.activityId)) continue;
         ids.add(tap.activityId);
       }
       return ids;

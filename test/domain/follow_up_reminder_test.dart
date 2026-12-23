@@ -282,6 +282,152 @@ void main() {
       },
     );
 
+    test('P3-05 FR-ACT-08 resolveFollowUpNotificationId probes past colliding '
+        'activities, reuses existing id, and wraps within follow-up range', () {
+      const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+      const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+      final payloadA = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: collidingA,
+      );
+      final payloadB = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: collidingB,
+      );
+
+      expect(followUpNotificationId(collidingA), 497348796);
+      expect(followUpNotificationId(collidingB), 497348796);
+
+      // Empty list uses hash id.
+      expect(resolveFollowUpNotificationId(collidingA, const []), 497348796);
+
+      // First activity holds hash id: second probes upwards.
+      expect(
+        resolveFollowUpNotificationId(collidingB, [
+          (id: 497348796, payload: payloadA),
+        ]),
+        497348797,
+      );
+
+      // Both hold distinct ids: each reuses its own existing id.
+      final both = [
+        (id: 497348796, payload: payloadA),
+        (id: 497348797, payload: payloadB),
+      ];
+      expect(resolveFollowUpNotificationId(collidingA, both), 497348796);
+      expect(resolveFollowUpNotificationId(collidingB, both), 497348797);
+
+      // Only second holds probed id: still reuses it.
+      expect(
+        resolveFollowUpNotificationId(collidingB, [
+          (id: 497348797, payload: payloadB),
+        ]),
+        497348797,
+      );
+
+      // Multiple consecutive collisions probe until free.
+      final payloadC = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: 'other-c',
+      );
+      expect(
+        resolveFollowUpNotificationId(collidingB, [
+          (id: 497348796, payload: payloadA),
+          (id: 497348797, payload: payloadC),
+        ]),
+        497348798,
+      );
+
+      // Wrap-around stays inside follow-up range, never hitting 99999 or 1001.
+      final wrapped = resolveFollowUpNotificationId(collidingB, [
+        (id: followUpNotificationIdMax, payload: payloadA),
+      ], startId: followUpNotificationIdMax);
+      expect(wrapped, followUpNotificationIdMin);
+      expect(wrapped, isNot(followUpTopUpNotificationId));
+      expect(wrapped, isNot(1001));
+
+      // Reserved ids with matching payload are never reused.
+      expect(
+        resolveFollowUpNotificationId(collidingA, [
+          (id: 1001, payload: payloadA),
+          (id: followUpTopUpNotificationId, payload: payloadA),
+        ]),
+        497348796,
+      );
+
+      // Null, malformed, and top-up payloads are ignored.
+      expect(
+        resolveFollowUpNotificationId(collidingA, [
+          const (id: 497348796, payload: null),
+          const (id: 497348796, payload: 'not-json'),
+          (id: 497348796, payload: encodeFollowUpTopUpPayload()),
+        ]),
+        497348796,
+      );
+    });
+
+    test('P3-05 FR-ACT-08 resolveFollowUpCancelIds cancels matching payloads '
+        'and protects colliding hash ids', () {
+      const collidingA = '12345678-1234-4234-8123-037bf588cc2c';
+      const collidingB = '12345678-1234-4234-8123-c240ef55bc41';
+      final payloadA = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: collidingA,
+      );
+      final payloadB = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: collidingB,
+      );
+
+      // Empty list cancels hash id.
+      expect(resolveFollowUpCancelIds(collidingA, const []), [497348796]);
+
+      // First holds hash id, second holds probed id.
+      final both = [
+        (id: 497348796, payload: payloadA),
+        (id: 497348797, payload: payloadB),
+      ];
+      expect(resolveFollowUpCancelIds(collidingA, both), [497348796]);
+      expect(resolveFollowUpCancelIds(collidingB, both), [497348797]);
+
+      // Only first holds hash id: cancelling second cancels nothing.
+      expect(
+        resolveFollowUpCancelIds(collidingB, [
+          (id: 497348796, payload: payloadA),
+        ]),
+        isEmpty,
+      );
+
+      // Only second holds probed id: cancelling second cancels both its probed
+      // id and the unheld hash id.
+      expect(
+        resolveFollowUpCancelIds(collidingB, [
+          (id: 497348797, payload: payloadB),
+        ]),
+        unorderedEquals([497348797, 497348796]),
+      );
+
+      // Multiple notifications (e.g. pending and active) for the same activity
+      // are all cancelled.
+      expect(
+        resolveFollowUpCancelIds(collidingA, [
+          (id: 497348796, payload: payloadA),
+          (id: 497348800, payload: payloadA),
+          (id: 497348797, payload: payloadB),
+        ]),
+        unorderedEquals([497348796, 497348800]),
+      );
+
+      // Reserved ids with matching payload are never cancelled.
+      expect(
+        resolveFollowUpCancelIds(collidingA, [
+          (id: 1001, payload: payloadA),
+          (id: followUpTopUpNotificationId, payload: payloadA),
+        ]),
+        [497348796],
+      );
+    });
+
     test('P3-05 payload round-trips and rejects malformed input', () {
       final encoded = encodeFollowUpPayload(
         conferenceId: 'c1',

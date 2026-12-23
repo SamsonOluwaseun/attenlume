@@ -125,6 +125,26 @@ tz.TZDateTime utcToLocalDateTime(DateTime utc, {required String timezone}) {
   return tz.TZDateTime.from(utc.toUtc(), location);
 }
 
+/// Inclusive lower bound for follow-up reminder notification IDs, well clear
+/// of `RecordingForegroundService.NOTIFICATION_ID` (1001) and
+/// [followUpTopUpNotificationId] (99999).
+const int followUpNotificationIdMin = 100000;
+
+/// Number of IDs in the follow-up reminder notification ID range (30-bit span).
+const int followUpNotificationIdSpan = 0x40000000;
+
+/// Inclusive upper bound for follow-up reminder notification IDs.
+const int followUpNotificationIdMax =
+    followUpNotificationIdMin + followUpNotificationIdSpan - 1;
+
+/// True when [id] lies inside the follow-up reminder notification ID range
+/// (and therefore cannot collide with `1001` or [followUpTopUpNotificationId]).
+bool isFollowUpNotificationId(int id) =>
+    id >= followUpNotificationIdMin && id <= followUpNotificationIdMax;
+
+/// An existing OS notification's ID and optional payload.
+typedef FollowUpNotificationEntry = ({int id, String? payload});
+
 /// Deterministic non-negative 32-bit notification ID for [activityId], offset
 /// well clear of `RecordingForegroundService.NOTIFICATION_ID` (1001).
 int followUpNotificationId(String activityId) {
@@ -134,7 +154,83 @@ int followUpNotificationId(String activityId) {
     hash ^= unit;
     hash = (hash * 0x01000193) & 0xFFFFFFFF;
   }
-  return 100000 + (hash & 0x3FFFFFFF);
+  return followUpNotificationIdMin + (hash & 0x3FFFFFFF);
+}
+
+/// Resolves a collision-free follow-up notification ID for [activityId]
+/// against [existing] pending and active OS notifications.
+///
+/// Reuses an existing ID inside the follow-up range whose payload belongs to
+/// [activityId] (provided no other activity shares that ID). Otherwise starts
+/// from [startId] (when valid) or [followUpNotificationId] and probes upwards,
+/// wrapping inside `[followUpNotificationIdMin, followUpNotificationIdMax]`,
+/// until finding an ID not held by a different activity.
+int resolveFollowUpNotificationId(
+  String activityId,
+  Iterable<FollowUpNotificationEntry> existing, {
+  int? startId,
+}) {
+  final ownIds = <int>[];
+  final otherActivityIds = <int>{};
+  for (final entry in existing) {
+    final tap = decodeFollowUpPayload(entry.payload);
+    if (tap == null) continue;
+    if (tap.activityId == activityId) {
+      if (isFollowUpNotificationId(entry.id)) {
+        ownIds.add(entry.id);
+      }
+    } else {
+      otherActivityIds.add(entry.id);
+    }
+  }
+
+  for (final id in ownIds) {
+    if (!otherActivityIds.contains(id)) return id;
+  }
+
+  final baseId = (startId != null && isFollowUpNotificationId(startId))
+      ? startId
+      : followUpNotificationId(activityId);
+  var candidate = baseId;
+  while (otherActivityIds.contains(candidate) ||
+      !isFollowUpNotificationId(candidate)) {
+    candidate = candidate >= followUpNotificationIdMax
+        ? followUpNotificationIdMin
+        : candidate + 1;
+    if (candidate == baseId) return baseId;
+  }
+  return candidate;
+}
+
+/// Returns the notification IDs to cancel for [activityId] given [existing]
+/// pending and active OS notifications.
+///
+/// Includes every follow-up-range notification whose payload names
+/// [activityId], plus [followUpNotificationId] only when no different
+/// activity's notification holds that hash ID.
+List<int> resolveFollowUpCancelIds(
+  String activityId,
+  Iterable<FollowUpNotificationEntry> existing,
+) {
+  final idsToCancel = <int>{};
+  final otherActivityIds = <int>{};
+  for (final entry in existing) {
+    final tap = decodeFollowUpPayload(entry.payload);
+    if (tap == null) continue;
+    if (tap.activityId == activityId) {
+      if (isFollowUpNotificationId(entry.id)) {
+        idsToCancel.add(entry.id);
+      }
+    } else {
+      otherActivityIds.add(entry.id);
+    }
+  }
+
+  final hashId = followUpNotificationId(activityId);
+  if (!otherActivityIds.contains(hashId)) {
+    idsToCancel.add(hashId);
+  }
+  return idsToCancel.toList();
 }
 
 /// Fixed notification ID for the single "top-up" notification scheduled when
