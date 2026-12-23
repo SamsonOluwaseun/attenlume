@@ -514,6 +514,11 @@ class ExportService {
     );
     final entries = <ExportEntry>[];
     final exported = <ExportedActivity>[];
+    // Audio a trimmed copy leaves out beyond the cuts themselves (pieces
+    // too short to keep, whole segments cut), on each activity's
+    // timeline: a draft must not bring back speech from it (Codex review
+    // round 53).
+    final trimmedAway = <String, List<CutRange>>{};
     final activityDocs = <(ExportedActivity, int)>[];
     var privateNotes = 0;
     var skipped = 0;
@@ -602,6 +607,25 @@ class ExportService {
             CutRangeMath.mergeOverlappingCutRanges(activeCuts),
           )) {
             trims[change.segment.id] = change;
+            var at = 0;
+            for (final piece in [
+              ...change.keep,
+              TimeRange(change.segmentDurationMs, change.segmentDurationMs),
+            ]) {
+              if (piece.startMs > at) {
+                (trimmedAway[a.id] ??= []).add(
+                  CutRange(
+                    id: 'trimmed-away',
+                    activityId: a.id,
+                    startOffsetMs: change.segmentStartMs + at,
+                    endOffsetMs: change.segmentStartMs + piece.startMs,
+                    createdAt: now,
+                    updatedAt: now,
+                  ),
+                );
+              }
+              at = piece.endMs;
+            }
           }
           final nonM4aTrims = trims.values.where((change) {
             final ext = _ext(change.segment.filePath, '.m4a').toLowerCase();
@@ -836,6 +860,7 @@ class ExportService {
               includePrivate: request.includePrivate,
               activities: {for (final a in all) a.id: a},
               transcripts: store,
+              trimmedAway: trimmedAway,
             )
           : const [],
     );
@@ -1047,6 +1072,7 @@ class ExportService {
     required bool includePrivate,
     required Map<String, Activity> activities,
     required TranscriptStore? transcripts,
+    Map<String, List<CutRange>> trimmedAway = const {},
   }) async {
     final WritingStore store;
     try {
@@ -1084,6 +1110,7 @@ class ExportService {
               media: media,
               cuts: cuts,
               transcripts: lookup,
+              alsoRemoved: trimmedAway[id] ?? const [],
             )).fingerprint;
           } on Object {
             return null;

@@ -16,6 +16,7 @@ import 'package:attenlume/domain/services/export_package.dart';
 import 'package:attenlume/domain/services/export_service.dart';
 import 'package:attenlume/domain/services/private_notes.dart';
 import 'package:attenlume/domain/services/session_material_source.dart';
+import 'package:attenlume/domain/transcription/transcript.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -899,6 +900,42 @@ void main() {
       // recorded the material before the cut (Codex review round 34).
       await fresh(keynote.id, at: DateTime.utc(2026, 11, 1));
       expect(written(await export(id)), isEmpty);
+    });
+
+    test('P3-03 a draft using speech a trimmed copy leaves out is not in a '
+        'trimmed export (Codex review round 53)', () async {
+      final (id, keynote, _) = await conference();
+      final first = (await t.media.segmentsFor(keynote.id)).first;
+      await transcripts.saveOriginal(
+        TranscriptDocument(
+          activityId: keynote.id,
+          segmentId: first.id,
+          machineSpans: [
+            TranscriptSpan(
+              start: const Duration(milliseconds: 20010),
+              end: const Duration(milliseconds: 20040),
+              text: 'Words in a tiny gap.',
+            ),
+          ],
+          createdAt: DateTime.utc(2026, 11, 4, 12),
+          modelId: 'tiny-en',
+        ),
+      );
+      // The 50 ms left between the two cuts is too short to keep, so the
+      // trimmed copy drops it, and its words with it.
+      await t.cuts.add(keynote.id, startOffsetMs: 15000, endOffsetMs: 20000);
+      await t.cuts.add(keynote.id, startOffsetMs: 20050, endOffsetMs: 25000);
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      Future<List<String>> written(ExportAudioMode mode) async => [
+        for (final e in (await service.plan(
+          ExportRequest(conferenceId: id, audioMode: mode),
+        )).entries)
+          if (e.relativePath.contains('/writing/') ||
+              e.relativePath.startsWith('writing/'))
+            e.relativePath,
+      ];
+      expect(await written(ExportAudioMode.original), hasLength(1));
+      expect(await written(ExportAudioMode.trimmed), isEmpty);
     });
 
     test('P3-03 a draft saved before session material was recorded is left '

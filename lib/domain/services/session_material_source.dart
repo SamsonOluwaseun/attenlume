@@ -2,6 +2,7 @@ import '../../data/repositories/cut_range_repository.dart';
 import '../../data/repositories/media_asset_repository.dart';
 import '../ai/session_material.dart';
 import '../models/activity.dart';
+import '../models/media.dart';
 import '../transcription/transcript.dart';
 import 'review_timeline.dart';
 
@@ -18,6 +19,7 @@ Future<SessionMaterial> currentSessionMaterial(
   required CutRangeRepository cuts,
   required Future<List<TranscriptDocument>> Function(String activityId)
   transcripts,
+  List<CutRange> alsoRemoved = const [],
 }) async {
   final id = activity.id;
   final bookmarks = await media.bookmarksFor(id);
@@ -44,7 +46,9 @@ Future<SessionMaterial> currentSessionMaterial(
           (offsetMs: offset, label: b.label, note: b.note),
     ],
     notesMd: activity.notesMd,
-    cuts: await cuts.activeFor(id),
+    // Audio an export leaves out besides the cuts, so speech it drops
+    // makes the material differ (Codex review round 53).
+    cuts: [...await cuts.activeFor(id), ...alsoRemoved],
   );
 }
 
