@@ -354,6 +354,21 @@ void main() {
       },
     );
 
+    test('P3-03 the writer asks nothing of the model once a recording has '
+        'started (Codex review round 45)', () async {
+      final engine = FakeTextGenerationEngine(respond: (_) => 'Draft.');
+      await expectLater(
+        ConferenceWriter(engine: engine, blocked: () => true).write(
+          WritingKind.linkedin,
+          conferenceId: 'conf-1',
+          context: context,
+          sources: [source('a')],
+        ),
+        throwsA(isA<WritingBlockedByRecordingException>()),
+      );
+      expect(engine.requests, isEmpty);
+    });
+
     test('P3-03 a boilerplate-only answer keeps the old draft: the writer '
         'refuses it (Codex review round 6)', () async {
       final writer = ConferenceWriter(

@@ -61,6 +61,11 @@ class _ConferenceWritingScreenState
   bool _dirty = false;
 
   ConferenceWriter? _writer;
+
+  /// The model being opened and checked. A Stop then Write while it is
+  /// checked waits for the same check instead of starting another (Codex
+  /// review round 45, as in the Summary tab).
+  Future<TextGenerationEngine>? _opening;
   bool _running = false;
 
   /// True while edits are being saved; switching kind waits for it.
@@ -212,15 +217,25 @@ class _ConferenceWritingScreenState
       _progress = null;
     });
     TextGenerationEngine? engine;
+    final opening = _opening ??= ref.read(summaryModelAccessProvider).open();
     try {
-      engine = await ref.read(summaryModelAccessProvider).open();
-      if (!current()) return;
+      try {
+        engine = await opening;
+      } finally {
+        if (identical(_opening, opening)) _opening = null;
+      }
+      if (!current()) {
+        // Stopped while the model was checked. A newer run waiting on the
+        // same check owns the engine; otherwise nothing will use it.
+        if (mounted && _running) engine = null;
+        return;
+      }
       // Loading can take long enough for a recording to start.
       if (_recording()) {
         _fail(_recordingMessage);
         return;
       }
-      final writer = ConferenceWriter(engine: engine);
+      final writer = ConferenceWriter(engine: engine, blocked: _recording);
       setState(() => _writer = writer);
       final draft = await writer.write(
         kind,
@@ -260,6 +275,8 @@ class _ConferenceWritingScreenState
       });
     } on TextGenerationCancelledException {
       // Stopped by the user or by leaving; the old draft stays.
+    } on WritingBlockedByRecordingException {
+      if (current()) _fail(_recordingMessage);
     } on Object {
       if (current()) {
         _fail(

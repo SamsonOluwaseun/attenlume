@@ -2,6 +2,15 @@ import '../ai/conference_writing.dart';
 import '../ai/session_material.dart' show estimateTokens;
 import '../ai/text_generation_engine.dart';
 
+/// A recording started before the model began writing; nothing was asked
+/// of it (Codex review round 45).
+final class WritingBlockedByRecordingException implements Exception {
+  const WritingBlockedByRecordingException();
+
+  @override
+  String toString() => 'A recording is running';
+}
+
 final class NothingToWriteFromException implements Exception {
   const NothingToWriteFromException();
 
@@ -20,10 +29,18 @@ final class EmptyWritingException implements Exception {
 /// one request (P3-03). Summaries are already grounded in the transcripts
 /// (P3-02), so the whole conference fits a small context.
 class ConferenceWriter {
-  ConferenceWriter({required this.engine, DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now;
+  ConferenceWriter({
+    required this.engine,
+    DateTime Function()? clock,
+    this.blocked,
+  }) : _clock = clock ?? DateTime.now;
 
   final TextGenerationEngine engine;
+
+  /// True while a recording holds the processor. Checked right before the
+  /// model is asked, after the prompt has been fitted, which can take a
+  /// while (as the Summary tab does).
+  final bool Function()? blocked;
   final DateTime Function() _clock;
 
   static const _overheadTokens = 64;
@@ -130,6 +147,9 @@ class ConferenceWriter {
       throw StateError('The model context is too small for writing');
     }
     _checkCancelled();
+    if (blocked?.call() ?? false) {
+      throw const WritingBlockedByRecordingException();
+    }
     final text = await engine.generate(
       TextGenerationRequest(
         system: system,

@@ -35,6 +35,10 @@ class _Model implements SummaryModelAccess {
   final FakeTextGenerationEngine? engine;
   final bool checkFails;
 
+  /// How many times the model was opened, and a gate [open] waits for.
+  int opens = 0;
+  Completer<void>? openGate;
+
   @override
   Future<String?> unavailableReason() async {
     if (checkFails) throw const FileSystemException('Model store unreadable');
@@ -44,7 +48,11 @@ class _Model implements SummaryModelAccess {
   }
 
   @override
-  Future<TextGenerationEngine> open() async => engine!;
+  Future<TextGenerationEngine> open() async {
+    opens++;
+    await openGate?.future;
+    return engine!;
+  }
 }
 
 /// Keeps drafts in memory, so widget tests need no real file work.
@@ -116,6 +124,7 @@ void main() {
     Future<WritingStore> Function()? openStore,
     bool pushed = false,
     bool modelCheckFails = false,
+    _Model? model,
   }) async {
     final m = given ?? material();
     await tester.pumpWidget(
@@ -129,7 +138,7 @@ void main() {
             openStore ?? () async => store,
           ),
           summaryModelAccessProvider.overrideWithValue(
-            _Model(engine, checkFails: modelCheckFails),
+            model ?? _Model(engine, checkFails: modelCheckFails),
           ),
           summaryBlockedByRecordingProvider.overrideWithValue(() => recording),
         ],
@@ -317,6 +326,25 @@ void main() {
     expect(engine.requests.last.prompt, isNot(contains('My private view')));
     expect(store.drafts[WritingKind.linkedin]!.sessionIds, ['s0']);
     expect(store.drafts[WritingKind.linkedin]!.privateSessionIds, isEmpty);
+  });
+
+  testWidgets('P3-03 Stop then Write while the model is checked waits for '
+      'the same check (Codex review round 45)', (tester) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'Brief.');
+    final model = _Model(engine)..openGate = Completer<void>();
+    await pump(tester, engine: engine, model: model);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-stop')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pump();
+    model.openGate!.complete();
+    await tester.pumpAndSettle();
+    expect(model.opens, 1);
+    expect(engine.requests, hasLength(1));
+    expect(store.drafts[WritingKind.briefing]!.text, 'Brief.');
+    expect(engine.disposed, isTrue);
   });
 
   testWidgets('P3-03 a draft keeps its recorded privacy after the session '
