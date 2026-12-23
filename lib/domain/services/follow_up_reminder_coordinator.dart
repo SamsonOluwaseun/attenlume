@@ -35,6 +35,14 @@ class FollowUpReminderCoordinator {
   /// AlarmManager's 500 alarms-per-UID limit).
   static const int androidMaxScheduledReminders = 400;
 
+  /// How far ahead of the first overflow reminder to schedule the top-up
+  /// prompt so waiting reminders sharing a boundary timestamp (such as
+  /// "Tomorrow 09:00") are not already due when the prompt appears.
+  static const Duration topUpLeadTime = Duration(hours: 1);
+
+  /// Minimum delay from now when scheduling a top-up prompt.
+  static const Duration minTopUpDelay = Duration(minutes: 1);
+
   /// Platform default cap for concurrently scheduled OS reminders, or `null`
   /// on desktop platforms without a small OS queue ceiling.
   static int? defaultMaxScheduledReminders({bool? isIOS, bool? isAndroid}) {
@@ -125,10 +133,11 @@ class FollowUpReminderCoordinator {
       if (!reminder.toUtc().isAfter(nowUtc)) {
         // Leave elapsed-but-still-eligible reminders untouched: do not cancel
         // (may still be pending under inexactAllowWhileIdle or already shown
-        // in the notification tray), do not reschedule, and do not count them
-        // against the future window cap. If a known-scheduled public reminder
-        // turned private, omit it from elapsedEligibleIds so it is cancelled
-        // rather than left showing public details.
+        // in the notification tray) and do not reschedule. Those still known
+        // to be scheduled are counted against the cap below. If a
+        // known-scheduled public reminder turned private, omit it from
+        // elapsedEligibleIds so it is cancelled rather than left showing
+        // public details.
         final turnedPrivate =
             item.isPrivate && _knownScheduledIsPrivate[item.id] == false;
         if (!turnedPrivate) {
@@ -140,29 +149,6 @@ class FollowUpReminderCoordinator {
     }
 
     eligible.sort(_compareReminderOrder);
-
-    final cap = maxScheduledReminders;
-    // When there is overflow and at least two slots exist, reserve one slot
-    // for a generic "top-up" notification reminding the user to reopen the
-    // app so waiting reminders can be scheduled (Codex review round 20).
-    final hasInitialOverflow = cap != null && cap >= 2 && eligible.length > cap;
-    final int? windowCapacity = cap == null
-        ? null
-        : hasInitialOverflow
-        ? cap - 1
-        : cap;
-    final List<Activity> initialWindow;
-    final List<Activity> initialOverflow;
-    if (windowCapacity == null || eligible.length <= windowCapacity) {
-      initialWindow = eligible;
-      initialOverflow = const <Activity>[];
-    } else {
-      initialWindow = eligible.sublist(0, windowCapacity);
-      initialOverflow = eligible.sublist(windowCapacity);
-    }
-    final initialWindowIds = <String>{
-      for (final item in initialWindow) item.id,
-    };
 
     if (!_hasReconciledOnce) {
       Set<String>? persistedIds;
@@ -177,6 +163,50 @@ class FollowUpReminderCoordinator {
         }
       }
     }
+
+    // Count elapsed-but-eligible reminders that are still known scheduled
+    // (including IDs seeded from pendingActivityIds() at cold start) against
+    // the cap before filling the future window or promoting overflow, so
+    // pending inexactAllowWhileIdle alarms cannot push total OS alarms over
+    // the limit. Never cancel elapsed alarms to make room.
+    final elapsedKnownScheduledCount = elapsedEligibleIds
+        .where(
+          (id) =>
+              _knownScheduledIsPrivate.containsKey(id) &&
+              !(requestPermissionForTarget && id == targetActivityId),
+        )
+        .length;
+
+    final cap = maxScheduledReminders;
+    final int? remainingCap = cap == null
+        ? null
+        : (cap > elapsedKnownScheduledCount
+              ? cap - elapsedKnownScheduledCount
+              : 0);
+    // When there is overflow and at least two slots remain, reserve one slot
+    // for a generic "top-up" notification reminding the user to reopen the
+    // app so waiting reminders can be scheduled (Codex review rounds 20 & 21).
+    final hasInitialOverflow =
+        remainingCap != null &&
+        remainingCap >= 2 &&
+        eligible.length > remainingCap;
+    final int? windowCapacity = remainingCap == null
+        ? null
+        : hasInitialOverflow
+        ? remainingCap - 1
+        : remainingCap;
+    final List<Activity> initialWindow;
+    final List<Activity> initialOverflow;
+    if (windowCapacity == null || eligible.length <= windowCapacity) {
+      initialWindow = eligible;
+      initialOverflow = const <Activity>[];
+    } else {
+      initialWindow = eligible.sublist(0, windowCapacity);
+      initialOverflow = eligible.sublist(windowCapacity);
+    }
+    final initialWindowIds = <String>{
+      for (final item in initialWindow) item.id,
+    };
 
     // Cancel displaced future notifications and explicitly ineligible
     // notifications before scheduling new ones so we never transiently exceed
@@ -300,6 +330,8 @@ class FollowUpReminderCoordinator {
                 _knownScheduledIsPrivate[current.id] == false)) {
           await scheduler.cancel(current.id);
           _knownScheduledIsPrivate.remove(current.id);
+        } else if (_knownScheduledIsPrivate.containsKey(current.id)) {
+          filledSlots++;
         }
         return;
       }
@@ -380,8 +412,8 @@ class FollowUpReminderCoordinator {
     }
 
     final needsTopUp =
-        cap != null &&
-        cap >= 2 &&
+        remainingCap != null &&
+        remainingCap >= 2 &&
         !stopNonTargetScheduling &&
         !sawPermissionDenied &&
         !sawUnsupported &&
@@ -389,10 +421,21 @@ class FollowUpReminderCoordinator {
         nextOverflowIndex < initialOverflow.length;
 
     if (needsTopUp) {
-      final topUpUtc = lastWindowReminderUtc!;
+      final firstOverflowUtc = initialOverflow[nextOverflowIndex]
+          .followUpReminderUtc!
+          .toUtc();
+      final leadTimeUtc = firstOverflowUtc.subtract(topUpLeadTime);
+      final targetTopUpUtc = leadTimeUtc.isBefore(lastWindowReminderUtc!)
+          ? leadTimeUtc
+          : lastWindowReminderUtc!;
+      final topUpNowUtc = clock().toUtc();
+      final minTopUpUtc = topUpNowUtc.add(minTopUpDelay);
+      final topUpUtc = targetTopUpUtc.isBefore(minTopUpUtc)
+          ? minTopUpUtc
+          : targetTopUpUtc;
       final elapsedPreviousTopUp =
           _knownScheduledTopUpUtc != null &&
-          !_knownScheduledTopUpUtc!.isAfter(clock().toUtc());
+          !_knownScheduledTopUpUtc!.isAfter(topUpNowUtc);
       final needsTopUpSchedule =
           forceRescheduleAll ||
           forceRescheduleWindow ||
