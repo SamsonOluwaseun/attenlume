@@ -318,6 +318,20 @@ class _StartupTapFakeScheduler implements FollowUpReminderScheduler {
   Future<void> dispose() => _taps.close();
 }
 
+/// Holds archive until [gate] completes, so a test can leave the screen
+/// while the change is still saving (Codex review round 19).
+class _GatedArchiveRepository extends ConferenceRepository {
+  _GatedArchiveRepository(super.db);
+
+  final gate = Completer<void>();
+
+  @override
+  Future<void> archive(String id) async {
+    await gate.future;
+    await super.archive(id);
+  }
+}
+
 void main() {
   late TestData t;
   late _WidgetFakeScheduler scheduler;
@@ -367,6 +381,78 @@ void main() {
       ),
     );
   }
+
+  testWidgets(
+    'P3-05 FR-ACT-08 archiving still cancels reminders when the screen closes mid-save',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Archive mid-save',
+        followUpText: 'Send the deck',
+        followUpReminderUtc: fixedNow.add(const Duration(days: 1)),
+      );
+      final repo = _GatedArchiveRepository(t.db);
+      final showScreen = ValueNotifier<bool>(true);
+      addTearDown(showScreen.dispose);
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(repo),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: ValueListenableBuilder<bool>(
+              valueListenable: showScreen,
+              builder: (_, show, _) => show
+                  ? ConferenceHomeScreen(conferenceId: conf.id)
+                  : const Scaffold(body: Text('Elsewhere')),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('conference-menu-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Archive conference'));
+      await tester.pump();
+
+      // The user leaves while the archive is still saving.
+      showScreen.value = false;
+      await tester.pumpAndSettle();
+      expect(find.byType(ConferenceHomeScreen), findsNothing);
+
+      scheduler.cancelled.clear();
+      repo.gate.complete();
+      await tester.pumpAndSettle();
+
+      expect((await t.conferences.get(conf.id))!.isArchived, isTrue);
+      expect(scheduler.cancelled, contains(act.id));
+    },
+  );
 
   testWidgets(
     'P3-05 FR-ACT-08 ActivityDetailSheet sets reminder, shows Change/Remove/Mark done, cancels on done',

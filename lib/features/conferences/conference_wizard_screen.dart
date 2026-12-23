@@ -354,13 +354,14 @@ class _ConferenceWizardScreenState
     final conf = _existingConference;
     if (conf == null) return;
     final repo = ref.read(conferenceRepositoryProvider);
+    // Read before awaiting, so leaving the screen mid-change cannot skip
+    // the reminder update (Codex review round 19).
+    final reminders = ref.read(followUpReminderCoordinatorProvider);
 
     if (conf.isArchived) {
       await repo.unarchive(conf.id);
       try {
-        await ref
-            .read(followUpReminderCoordinatorProvider)
-            .onConferenceRestored(conf.id);
+        await reminders.onConferenceRestored(conf.id);
       } on Object {
         // Never block unarchiving on notification rescheduling.
       }
@@ -397,9 +398,7 @@ class _ConferenceWizardScreenState
       if (confirmed == true) {
         await repo.archive(conf.id);
         try {
-          await ref
-              .read(followUpReminderCoordinatorProvider)
-              .onConferenceArchived(conf.id);
+          await reminders.onConferenceArchived(conf.id);
         } on Object {
           // Never block archiving on notification cancellation.
         }
