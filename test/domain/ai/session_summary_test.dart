@@ -167,6 +167,24 @@ void main() {
       expect(material.lines.map((l) => l.text), ['Hello', 'kept']);
     });
 
+    test('P3-03 speech a cut only touches is left out, as in exported '
+        'transcripts (Codex review round 41)', () {
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([
+            (0, 'touched at the start'),
+            (10, 'next to the cut'),
+            (20, 'kept'),
+          ]),
+        ],
+        // 0 to 2 seconds cuts the start of the first span (0 to 5 s) but
+        // not its middle; 5 to 10 seconds ends where the second begins.
+        cuts: [_cut(0, 2000), _cut(5000, 10000)],
+      );
+      expect(material.lines.map((l) => l.text), ['next to the cut', 'kept']);
+    });
+
     test('P3-02 control characters and blank speech are removed', () {
       final material = SessionMaterial.build(
         title: 'Talk',

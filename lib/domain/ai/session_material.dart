@@ -51,6 +51,12 @@ class SessionMaterial {
     String? notesMd,
     List<CutRange> cuts = const [],
   }) {
+    bool touchesCut(Duration start, Duration end) => cuts.any(
+      (c) =>
+          !c.isDeleted &&
+          start.inMilliseconds < c.endOffsetMs &&
+          c.startOffsetMs < end.inMilliseconds,
+    );
     bool cut(Duration at) => cuts.any(
       (c) =>
           !c.isDeleted &&
@@ -62,9 +68,19 @@ class SessionMaterial {
       for (var i = 0; i < document.machineSpans.length; i++) {
         final span = document.machineSpans[i];
         final start = span.start + document.segmentOffset;
-        final middle = start + (span.end - span.start) ~/ 2;
+        final end = span.end + document.segmentOffset;
         final text = _clean(document.textAt(i));
-        if (text.isEmpty || cut(middle)) continue;
+        // Speech that a cut touches at all is left out, as in exported
+        // transcripts, so a summary or draft cannot keep what an export
+        // removes (Codex review round 41). A zero-length span still marks
+        // a moment.
+        if (text.isEmpty ||
+            touchesCut(
+              start,
+              end > start ? end : start + const Duration(milliseconds: 1),
+            )) {
+          continue;
+        }
         timed.add(
           MaterialLine(kind: MaterialKind.speech, text: text, at: start),
         );

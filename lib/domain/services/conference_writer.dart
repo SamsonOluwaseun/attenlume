@@ -156,7 +156,9 @@ class ConferenceWriter {
       sessionsLeftOut: fitted.leftOut,
       privateSessionIds: [
         for (final s in sources)
-          if (s.isPrivate && fitted.sessionIds.contains(s.activityId))
+          // Its own record, whatever the caller marked (round 41).
+          if ((s.isPrivate || s.summary.mayHavePrivateNotes) &&
+              fitted.sessionIds.contains(s.activityId))
             s.activityId,
       ],
       materialFingerprints: {

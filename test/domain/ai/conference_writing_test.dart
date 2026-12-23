@@ -337,6 +337,20 @@ void main() {
               sources: [source('a'), private],
             );
         expect(brief.sessionIds, ['a', 'p']);
+        expect(brief.privateSessionIds, ['p']);
+
+        // A source the caller did not mark private still counts when its
+        // summary holds private thoughts (Codex review round 41).
+        final unmarked =
+            await ConferenceWriter(
+              engine: FakeTextGenerationEngine(respond: (_) => 'Brief.'),
+            ).write(
+              WritingKind.briefing,
+              conferenceId: 'conf-1',
+              context: context,
+              sources: [source('a'), thoughts],
+            );
+        expect(unmarked.privateSessionIds, ['t']);
       },
     );
 
