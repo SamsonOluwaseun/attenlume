@@ -102,6 +102,28 @@ void main() {
       expect(old.mayHavePrivateNotes, isTrue);
     });
 
+    test('P3-03 a change to private-note status alone changes the '
+        'fingerprint (Codex review round 36)', () {
+      SessionMaterial build(String notes) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        notesMd: notes,
+      );
+      // A mistyped marker (two spaces) is not private; fixing it is. The
+      // lines read the same after whitespace is tidied.
+      final typo = build('**[Private  reflection]** My view.');
+      final fixed = build('$privateReflectionMarker My view.');
+      expect(typo.hasPrivateNotes, isFalse);
+      expect(fixed.hasPrivateNotes, isTrue);
+      expect(
+        typo.lines.map((l) => l.render()),
+        fixed.lines.map((l) => l.render()),
+      );
+      expect(typo.fingerprint, isNot(fixed.fingerprint));
+    });
+
     test('P3-02 speech, bookmarks and notes in timeline order', () {
       final material = SessionMaterial.build(
         title: 'Samlytics Conference 2026 keynote',

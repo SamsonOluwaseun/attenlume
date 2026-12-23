@@ -129,10 +129,19 @@ class SessionMaterial {
   List<Duration> get timestamps => [for (final line in lines) ?line.at];
 
   /// Changes whenever anything a summary is built from changes, so a saved
-  /// summary can say it is out of date.
+  /// summary can say it is out of date. That includes whether the material
+  /// holds private notes, so a summary is out of date when only that
+  /// changes (Codex review round 36). Material without private notes keeps
+  /// the fingerprint it had before.
   String get fingerprint => sha256
       .convert(
-        utf8.encode([title, for (final l in lines) l.render()].join('\n')),
+        utf8.encode(
+          [
+            title,
+            for (final l in lines) l.render(),
+            if (hasPrivateNotes) '\u0000private-notes',
+          ].join('\n'),
+        ),
       )
       .toString();
 
