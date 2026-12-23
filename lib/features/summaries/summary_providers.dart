@@ -187,6 +187,37 @@ final summaryTranscriptsProvider =
                   .listDocuments(activityId: activityId),
     );
 
+/// Looks up many sessions' saved transcripts with one scan of the
+/// transcript folders, made on the first lookup (Codex review round 42).
+/// Each call gives a fresh index, so one screen load sees one snapshot.
+final summaryTranscriptIndexProvider =
+    Provider<
+      Future<List<TranscriptDocument>> Function(String activityId) Function()
+    >(
+      (ref) =>
+          () => transcriptIndex(
+            () async =>
+                TranscriptStore(await appDataDirectory()).listDocuments(),
+          ),
+    );
+
+/// A lookup by activity over [listAll], which is called at most once.
+Future<List<TranscriptDocument>> Function(String activityId) transcriptIndex(
+  Future<List<TranscriptDocument>> Function() listAll,
+) {
+  Future<Map<String, List<TranscriptDocument>>>? byActivity;
+  return (activityId) async {
+    final index = await (byActivity ??= () async {
+      final grouped = <String, List<TranscriptDocument>>{};
+      for (final document in await listAll()) {
+        (grouped[document.activityId] ??= []).add(document);
+      }
+      return grouped;
+    }());
+    return index[activityId] ?? const [];
+  };
+}
+
 /// True while a recording holds the recorder: a summary would compete with
 /// it for the processor, so it waits (as transcription does, FR-TRN-03).
 final summaryBlockedByRecordingProvider = Provider<bool Function()>(

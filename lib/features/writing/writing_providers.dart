@@ -203,7 +203,8 @@ final writingMaterialProvider =
         final notesPrivateNowIds = <String>{};
         final media = ref.read(mediaAssetRepositoryProvider);
         final cuts = ref.read(cutRangeRepositoryProvider);
-        final transcripts = ref.read(summaryTranscriptsProvider);
+        // One scan of the transcript folders for the whole conference.
+        final transcripts = ref.read(summaryTranscriptIndexProvider)();
         var without = 0;
         var privateWithout = 0;
         var private = 0;

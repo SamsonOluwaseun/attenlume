@@ -506,7 +506,10 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+        summaryTranscriptIndexProvider.overrideWithValue(
+          () =>
+              (_) async => const [],
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -533,13 +536,15 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptsProvider.overrideWithValue((id) async {
-          onTranscripts?.call(id);
-          if (failing.contains(id)) {
-            throw const FileSystemException('Transcripts unreadable');
-          }
-          return const [];
-        }),
+        summaryTranscriptIndexProvider.overrideWithValue(
+          () => (id) async {
+            onTranscripts?.call(id);
+            if (failing.contains(id)) {
+              throw const FileSystemException('Transcripts unreadable');
+            }
+            return const [];
+          },
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -606,6 +611,19 @@ void main() {
       expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
     },
   );
+
+  test('P3-03 transcripts for many sessions come from one scan (Codex '
+      'review round 42)', () async {
+    var scans = 0;
+    final lookup = transcriptIndex(() async {
+      scans++;
+      return const [];
+    });
+    for (final id in ['a', 'b', 'c', 'a']) {
+      expect(await lookup(id), isEmpty);
+    }
+    expect(scans, 1);
+  });
 
   test('P3-03 material: sessions are only read when they have a summary or '
       'a saved draft used them (Codex review round 37)', () async {
@@ -677,7 +695,10 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+        summaryTranscriptIndexProvider.overrideWithValue(
+          () =>
+              (_) async => const [],
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -1428,7 +1449,10 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+        summaryTranscriptIndexProvider.overrideWithValue(
+          () =>
+              (_) async => const [],
+        ),
       ],
     );
     addTearDown(container.dispose);
@@ -1493,7 +1517,10 @@ void main() {
           MediaAssetRepository(db),
         ),
         cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
-        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+        summaryTranscriptIndexProvider.overrideWithValue(
+          () =>
+              (_) async => const [],
+        ),
       ],
     );
     addTearDown(container.dispose);
