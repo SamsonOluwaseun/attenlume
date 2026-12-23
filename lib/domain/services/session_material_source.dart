@@ -33,6 +33,7 @@ Future<SessionMaterial> currentSessionMaterial(
   };
   return SessionMaterial.build(
     title: activity.title,
+    segmentIds: {for (final s in timeline.segments) s.segment.id},
     transcripts: await transcripts(id),
     bookmarks: [
       for (final b in bookmarks)
@@ -42,4 +43,23 @@ Future<SessionMaterial> currentSessionMaterial(
     notesMd: activity.notesMd,
     cuts: await cuts.activeFor(id),
   );
+}
+
+/// A lookup by activity over [listAll], which is called at most once, so
+/// many sessions' transcripts come from one scan (Codex review rounds 42
+/// and 44).
+Future<List<TranscriptDocument>> Function(String activityId) transcriptIndex(
+  Future<List<TranscriptDocument>> Function() listAll,
+) {
+  Future<Map<String, List<TranscriptDocument>>>? byActivity;
+  return (activityId) async {
+    final index = await (byActivity ??= () async {
+      final grouped = <String, List<TranscriptDocument>>{};
+      for (final document in await listAll()) {
+        (grouped[document.activityId] ??= []).add(document);
+      }
+      return grouped;
+    }());
+    return index[activityId] ?? const [];
+  };
 }

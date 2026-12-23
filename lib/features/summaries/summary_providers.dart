@@ -8,6 +8,7 @@ import '../../data/repositories/repository_providers.dart';
 import '../../data/transcription/transcript_store.dart';
 import '../../domain/ai/summary_prompt.dart';
 import '../../domain/ai/text_generation_engine.dart';
+import '../../domain/services/session_material_source.dart';
 import '../../domain/transcription/transcript.dart';
 import '../../platform/ai/language_model_store.dart';
 import '../../platform/ai/llama_text_generation_engine.dart';
@@ -204,23 +205,6 @@ final summaryTranscriptIndexProvider =
                     .listDocuments(activityIds: activityIds),
           ),
     );
-
-/// A lookup by activity over [listAll], which is called at most once.
-Future<List<TranscriptDocument>> Function(String activityId) transcriptIndex(
-  Future<List<TranscriptDocument>> Function() listAll,
-) {
-  Future<Map<String, List<TranscriptDocument>>>? byActivity;
-  return (activityId) async {
-    final index = await (byActivity ??= () async {
-      final grouped = <String, List<TranscriptDocument>>{};
-      for (final document in await listAll()) {
-        (grouped[document.activityId] ??= []).add(document);
-      }
-      return grouped;
-    }());
-    return index[activityId] ?? const [];
-  };
-}
 
 /// True while a recording holds the recorder: a summary would compete with
 /// it for the processor, so it waits (as transcription does, FR-TRN-03).

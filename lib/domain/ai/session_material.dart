@@ -50,6 +50,7 @@ class SessionMaterial {
     List<MaterialBookmark> bookmarks = const [],
     String? notesMd,
     List<CutRange> cuts = const [],
+    Set<String>? segmentIds,
   }) {
     bool touchesCut(Duration start, Duration end) => cuts.any(
       (c) =>
@@ -65,6 +66,12 @@ class SessionMaterial {
     );
     final timed = <MaterialLine>[];
     for (final document in transcripts) {
+      // A transcript of a recording no longer in the session (a trim or
+      // split whose transcript could not be carried over) is left out, as
+      // exports leave it out (Codex review round 44).
+      if (segmentIds != null && !segmentIds.contains(document.segmentId)) {
+        continue;
+      }
       for (var i = 0; i < document.machineSpans.length; i++) {
         final span = document.machineSpans[i];
         final start = span.start + document.segmentOffset;

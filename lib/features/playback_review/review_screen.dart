@@ -559,6 +559,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen>
         notesMd: _activity?.notesMd,
         bookmarks: _summaryBookmarks,
         cuts: _cuts,
+        segmentIds: {for (final s in timeline.segments) s.segment.id},
         canPlay: player.canPlay,
         onPlayFrom: _playFrom,
         onOpenTranscription: () => Navigator.of(context).push(

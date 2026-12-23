@@ -27,6 +27,7 @@ class SummarySection extends ConsumerStatefulWidget {
     required this.canPlay,
     required this.onPlayFrom,
     required this.onOpenTranscription,
+    this.segmentIds,
   });
 
   final String activityId;
@@ -39,6 +40,10 @@ class SummarySection extends ConsumerStatefulWidget {
 
   /// Opens the transcription screen; the summary reloads on return.
   final Future<void> Function() onOpenTranscription;
+
+  /// The session's recordings now; transcripts of others are left out, as
+  /// in writing and exports. Null keeps every transcript.
+  final Set<String>? segmentIds;
 
   @override
   ConsumerState<SummarySection> createState() => _SummarySectionState();
@@ -97,6 +102,7 @@ class _SummarySectionState extends ConsumerState<SummarySection> {
       bookmarks: widget.bookmarks,
       notesMd: widget.notesMd,
       cuts: widget.cuts,
+      segmentIds: widget.segmentIds,
     );
     SessionSummary? saved;
     var unreadable = false;

@@ -1069,17 +1069,21 @@ class ExportService {
     // the session holds now: speech cut since cannot come back through
     // `writing/` (Codex review rounds 33 and 34). Fingerprints, not times,
     // so a clock change cannot fool it.
+    // One scan for every session a draft may need (Codex review round 44).
+    final lookup = transcripts == null
+        ? null
+        : transcriptIndex(() => transcripts.listDocuments(activityIds: chosen));
     final currentChecks = <String, Future<String?>>{};
     Future<String?> currentFingerprint(String id) =>
         currentChecks[id] ??= () async {
           final activity = activities[id];
-          if (transcripts == null || activity == null) return null;
+          if (lookup == null || activity == null) return null;
           try {
             return (await currentSessionMaterial(
               activity,
               media: media,
               cuts: cuts,
-              transcripts: (a) => transcripts.listDocuments(activityId: a),
+              transcripts: lookup,
             )).fingerprint;
           } on Object {
             return null;

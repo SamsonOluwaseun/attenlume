@@ -185,6 +185,26 @@ void main() {
       expect(material.lines.map((l) => l.text), ['next to the cut', 'kept']);
     });
 
+    test('P3-03 a transcript of a recording no longer in the session is '
+        'left out, as in exports (Codex review round 44)', () {
+      final kept = _doc([(0, 'Still here.')]);
+      final obsolete = _doc([(0, 'Trimmed away.')], segmentId: 'old');
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [kept, obsolete],
+        segmentIds: {'s1'},
+      );
+      expect(material.lines.map((l) => l.text), ['Still here.']);
+      // Without the session's recordings every transcript is used.
+      expect(
+        SessionMaterial.build(
+          title: 'Talk',
+          transcripts: [kept, obsolete],
+        ).lines,
+        hasLength(2),
+      );
+    });
+
     test('P3-02 control characters and blank speech are removed', () {
       final material = SessionMaterial.build(
         title: 'Talk',
