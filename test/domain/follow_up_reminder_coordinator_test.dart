@@ -1667,9 +1667,16 @@ void main() {
     expect(freshScheduler.activeTopUpUtc, newEligibleAct.followUpReminderUtc);
     expect(freshScheduler.maxConcurrentScheduled, 3);
 
-    // Seeding runs only on the first reconcile after startup.
+    // Later passes read the OS list again (round 22) but seed nothing new,
+    // so the eligible reminders stay scheduled.
     await freshCoordinator.rescheduleAllPending();
-    expect(freshScheduler.pendingActivityIdsCallCount, 1);
+    expect(freshScheduler.pendingActivityIdsCallCount, 2);
+    expect(freshScheduler.cancelled, isNot(contains(eligibleAct.id)));
+    expect(freshScheduler.cancelled, isNot(contains(newEligibleAct.id)));
+    expect(freshScheduler.activeScheduledIds, {
+      eligibleAct.id,
+      newEligibleAct.id,
+    });
   });
 
   test('P3-05 FR-ACT-08 cold startup reconcile keeps existing behaviour when '
@@ -2013,6 +2020,50 @@ void main() {
       e4.id,
     });
     expect(fourElapsedScheduler.maxConcurrentScheduled, 4);
+  });
+
+  test('P3-05 FR-ACT-08 a fired reminder the OS no longer holds frees its slot '
+      'within the same session (Codex review round 22)', () async {
+    final conf = await t.conference();
+    final capped = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 2,
+    );
+    final fired = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Fired',
+      followUpText: 'Call back',
+      followUpReminderUtc: DateTime.utc(2026, 11, 4, 10, 5),
+    );
+    final later1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Later 1',
+      followUpText: 'Send deck',
+      followUpReminderUtc: DateTime.utc(2026, 11, 6, 9),
+    );
+    final later2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Later 2',
+      followUpText: 'Send pricing',
+      followUpReminderUtc: DateTime.utc(2026, 11, 7, 9),
+    );
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, contains(fired.id));
+
+    // The reminder fires; the OS no longer holds it, but the follow-up is
+    // still open and the app process stays alive.
+    t.clock.set(DateTime.utc(2026, 11, 4, 10, 6));
+    scheduler.activeScheduledIds.remove(fired.id);
+
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, containsAll({later1.id, later2.id}));
+    expect(scheduler.cancelled, isNot(contains(fired.id)));
   });
 
   test('P3-05 FR-ACT-08 top-up uses one-hour lead time ahead of first '

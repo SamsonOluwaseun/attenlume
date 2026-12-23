@@ -150,17 +150,18 @@ class FollowUpReminderCoordinator {
 
     eligible.sort(_compareReminderOrder);
 
-    if (!_hasReconciledOnce) {
-      Set<String>? persistedIds;
-      try {
-        persistedIds = await scheduler.pendingActivityIds();
-      } on Object {
-        persistedIds = null;
-      }
-      if (persistedIds != null) {
-        for (final id in persistedIds) {
-          _knownScheduledIsPrivate.putIfAbsent(id, () => null);
-        }
+    // Ask the OS what it still holds on every pass: at cold start to find
+    // stale alarms, and later so reminders that have already fired stop
+    // using a slot (Codex review round 22).
+    Set<String>? osPendingIds;
+    try {
+      osPendingIds = await scheduler.pendingActivityIds();
+    } on Object {
+      osPendingIds = null;
+    }
+    if (!_hasReconciledOnce && osPendingIds != null) {
+      for (final id in osPendingIds) {
+        _knownScheduledIsPrivate.putIfAbsent(id, () => null);
       }
     }
 
@@ -168,11 +169,14 @@ class FollowUpReminderCoordinator {
     // (including IDs seeded from pendingActivityIds() at cold start) against
     // the cap before filling the future window or promoting overflow, so
     // pending inexactAllowWhileIdle alarms cannot push total OS alarms over
-    // the limit. Never cancel elapsed alarms to make room.
+    // the limit. Never cancel elapsed alarms to make room. One the OS no
+    // longer reports as pending has fired and frees its slot; when the OS
+    // cannot list pending alarms, count it to stay safe.
     final elapsedKnownScheduledCount = elapsedEligibleIds
         .where(
           (id) =>
               _knownScheduledIsPrivate.containsKey(id) &&
+              (osPendingIds == null || osPendingIds.contains(id)) &&
               !(requestPermissionForTarget && id == targetActivityId),
         )
         .length;
