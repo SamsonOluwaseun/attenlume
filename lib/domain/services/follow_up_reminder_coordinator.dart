@@ -163,7 +163,9 @@ class FollowUpReminderCoordinator {
     } on Object {
       osPendingIds = null;
     }
-    if (!_hasReconciledOnce && osPendingIds != null) {
+    // Merge on every successful read, so a failed first read or a failed
+    // cancel is retried on a later pass (Codex review round 26).
+    if (osPendingIds != null) {
       for (final id in osPendingIds) {
         _knownScheduledIsPrivate.putIfAbsent(id, () => null);
       }

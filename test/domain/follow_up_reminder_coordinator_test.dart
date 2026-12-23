@@ -2066,6 +2066,41 @@ void main() {
     expect(scheduler.cancelled, isNot(contains(fired.id)));
   });
 
+  test('P3-05 FR-ACT-08 a stale OS reminder missed by a failed first read is '
+      'cancelled on a later pass (Codex review round 26)', () async {
+    final conf = await t.conference();
+    final gone = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Deleted before restart',
+      followUpText: 'Call back',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9),
+    );
+    await t.activities.delete(gone.id);
+
+    var failRead = true;
+    final freshScheduler = FakeFollowUpReminderScheduler();
+    addTearDown(freshScheduler.dispose);
+    freshScheduler.activeScheduledIds.add(gone.id);
+    freshScheduler.onPendingActivityIds = () async {
+      if (failRead) throw StateError('transient');
+      return Set<String>.of(freshScheduler.activeScheduledIds);
+    };
+    final freshCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: freshScheduler,
+      clock: t.clock.call,
+    );
+
+    await freshCoordinator.rescheduleAllPending();
+    expect(freshScheduler.cancelled, isNot(contains(gone.id)));
+
+    failRead = false;
+    await freshCoordinator.rescheduleAllPending();
+    expect(freshScheduler.cancelled, contains(gone.id));
+  });
+
   test('P3-05 FR-ACT-08 opening the app after a top-up for reminders that '
       'share one time does not re-arm the prompt a minute later (Codex '
       'review round 25)', () async {
