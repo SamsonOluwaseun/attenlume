@@ -240,6 +240,62 @@ void main() {
     expect(find.byKey(const Key('writing-stale')), findsNothing);
   });
 
+  testWidgets('P3-03 a briefing from a summary with private thoughts records '
+      'it; the public kinds leave that session out (Codex review round 29)', (
+    tester,
+  ) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'Text.');
+    await pump(
+      tester,
+      engine: engine,
+      given: WritingMaterial(
+        context: const WritingContext(conferenceName: 'Samlytics'),
+        sources: [source('s0')],
+        withoutSummary: 0,
+        privateLeftOut: 0,
+        listedPublicIds: const {'s0', 's1'},
+        privateSources: [
+          WritingSource(
+            activityId: 's1',
+            title: 'Workshop',
+            summary: summaryOf('s1', text: 'My private view on pricing.'),
+            isPrivate: true,
+          ),
+        ],
+        listedOrder: const ['s0', 's1'],
+        privateNoteIds: const {'s1'},
+      ),
+    );
+    expect(
+      text(tester, 'writing-private-included'),
+      'Includes private thoughts from 1 session. Keep this briefing internal.',
+    );
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(engine.requests.single.prompt, contains('My private view'));
+    expect(store.drafts[WritingKind.briefing]!.privateSessionIds, ['s1']);
+    expect(find.byKey(const Key('writing-draft-private')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining(
+        '1 session is left out because its summary may '
+        'include private thoughts',
+      ),
+      findsOneWidget,
+    );
+    // The fake stays cancelled after the first run closes it.
+    engine.cancelled = false;
+    await tester.ensureVisible(find.byKey(const Key('writing-create')));
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(engine.requests, hasLength(2));
+    expect(engine.requests.last.prompt, isNot(contains('My private view')));
+    expect(store.drafts[WritingKind.linkedin]!.sessionIds, ['s0']);
+    expect(store.drafts[WritingKind.linkedin]!.privateSessionIds, isEmpty);
+  });
+
   testWidgets('P3-03 the public kinds still never use private sessions '
       '(owner decision)', (tester) async {
     final engine = FakeTextGenerationEngine(respond: (_) => 'Post.');
@@ -962,6 +1018,7 @@ void main() {
     expect(m.privateIds, {private.id});
     expect(m.allowedIdsFor(WritingKind.briefing), contains(private.id));
     expect(m.allowedIdsFor(WritingKind.blog), isNot(contains(private.id)));
+    expect(m.privateNoteIds, isEmpty);
     // Public sessions with or without a summary; never the private one.
     expect(m.publicIds, hasLength(2));
     expect(m.publicIds, contains(open.id));
@@ -970,5 +1027,53 @@ void main() {
     expect(m.context.goals, ['Top goal', 'Extra goal']);
     expect(m.context.role, 'Speaker');
     expect(m.context.conferenceName, 'Samlytics Conference 2026');
+  });
+
+  test('P3-03 material: a public session whose summary held private '
+      'thoughts, or may have, goes to the briefing only (Codex review round '
+      '29)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final clean = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final thoughts = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final old = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(summaryOf(clean.id));
+    await summaries.save(summaryOf(thoughts.id, hasPrivateNotes: true));
+    await summaries.save(summaryOf(old.id, hasPrivateNotes: null));
+
+    final container = ProviderContainer(
+      overrides: [
+        conferenceRepositoryProvider.overrideWithValue(conferences),
+        activityRepositoryProvider.overrideWithValue(activities),
+        summaryStoreProvider.overrideWithValue(() async => summaries),
+      ],
+    );
+    addTearDown(container.dispose);
+    final m = (await container.read(writingMaterialProvider)(conferenceId))!;
+    expect(m.sourcesFor(WritingKind.linkedin).map((s) => s.activityId), [
+      clean.id,
+    ]);
+    expect(m.sourcesFor(WritingKind.briefing).map((s) => s.activityId), [
+      clean.id,
+      thoughts.id,
+      old.id,
+    ]);
+    expect(m.privateNoteIds, {thoughts.id, old.id});
+    expect(m.allowedIdsFor(WritingKind.outline), {clean.id});
+    expect(m.privateLeftOut, 0);
   });
 }

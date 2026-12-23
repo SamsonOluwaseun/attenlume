@@ -14,6 +14,7 @@ SessionSummary summaryOf(
   int points = 3,
   int followUps = 1,
   DateTime? at,
+  bool? hasPrivateNotes = false,
 }) => SessionSummary(
   activityId: id,
   modelId: 'gemma',
@@ -35,6 +36,7 @@ SessionSummary summaryOf(
       ),
   ],
   questions: const ['Not used for writing?'],
+  hasPrivateNotes: hasPrivateNotes,
 );
 
 WritingSource source(String id, {SessionSummary? summary, String? title}) =>

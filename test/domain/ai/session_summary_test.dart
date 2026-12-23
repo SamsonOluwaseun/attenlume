@@ -9,6 +9,7 @@ import 'package:attenlume/domain/ai/summary_prompt.dart';
 import 'package:attenlume/domain/ai/summary_quality.dart';
 import 'package:attenlume/domain/ai/text_generation_engine.dart';
 import 'package:attenlume/domain/models/media.dart';
+import 'package:attenlume/domain/services/private_notes.dart';
 import 'package:attenlume/domain/services/session_summariser.dart';
 import 'package:attenlume/domain/transcription/transcript.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +50,58 @@ CutRange _cut(int fromMs, int toMs, {DateTime? deletedAt}) => CutRange(
 
 void main() {
   group('P3-02 session material is grounded in this session only', () {
+    test('P3-03 material and summaries record private thoughts and '
+        'reflections (Codex review round 29)', () async {
+      SessionMaterial build({
+        List<MaterialBookmark> bookmarks = const [],
+        String? notes,
+      }) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        bookmarks: bookmarks,
+        notesMd: notes,
+      );
+      expect(build(notes: 'Public note.').hasPrivateNotes, isFalse);
+      expect(
+        build(
+          bookmarks: [(offsetMs: 0, label: 'Private thought', note: 'mine')],
+        ).hasPrivateNotes,
+        isTrue,
+      );
+      expect(
+        build(notes: formatQuickThought('Secret view.', isPrivate: true))
+            .hasPrivateNotes,
+        isTrue,
+      );
+      expect(
+        build(notes: formatQuickThought('Shared view.', isPrivate: false))
+            .hasPrivateNotes,
+        isFalse,
+      );
+
+      final summary =
+          await SessionSummariser(
+            engine: FakeTextGenerationEngine(
+              respond: (_) => 'SUMMARY: Welcome.\nPOINT [00:00]: Welcome.',
+            ),
+            clock: () => DateTime.utc(2026, 11, 3, 9),
+          ).summarise(
+            build(notes: formatQuickThought('Secret view.', isPrivate: true)),
+            activityId: 'a1',
+          );
+      expect(summary.hasPrivateNotes, isTrue);
+      final again = SessionSummary.fromJson(summary.toJson());
+      expect(again.hasPrivateNotes, isTrue);
+      // A summary saved before this was recorded is not known to be clean.
+      final old = SessionSummary.fromJson(
+        summary.toJson()..remove('hasPrivateNotes'),
+      );
+      expect(old.hasPrivateNotes, isNull);
+      expect(old.mayHavePrivateNotes, isTrue);
+    });
+
     test('P3-02 speech, bookmarks and notes in timeline order', () {
       final material = SessionMaterial.build(
         title: 'Samlytics Conference 2026 keynote',

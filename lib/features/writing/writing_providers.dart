@@ -25,6 +25,7 @@ class WritingMaterial {
     this.privateWithoutSummary = 0,
     this.privateUnreadable = 0,
     this.listedOrder,
+    this.privateNoteIds = const {},
   });
 
   final WritingContext context;
@@ -57,6 +58,11 @@ class WritingMaterial {
   /// puts public sources before private ones.
   final List<String>? listedOrder;
 
+  /// Sessions not marked private whose summary holds, or may hold, private
+  /// thoughts or reflections (FR-EXP-10). Their summaries are in
+  /// [privateSources]: only the briefing uses them.
+  final Set<String> privateNoteIds;
+
   /// Sessions that exist now and are not private, with or without a summary
   /// (defaults to the sources). A draft is shown only when every session it
   /// used is in here: one marked private since, or deleted after being
@@ -64,22 +70,24 @@ class WritingMaterial {
   Set<String> get publicIds =>
       listedPublicIds ?? {for (final s in sources) s.activityId};
 
-  /// Private sessions that exist now, with or without a summary.
+  /// Sessions that exist now and are private, or whose summary may hold
+  /// private notes.
   Set<String> get privateIds {
     final listed = listedOrder;
     if (listed == null) return {for (final s in privateSources) s.activityId};
     final public = publicIds;
     return {
       for (final id in listed)
-        if (!public.contains(id)) id,
+        if (!public.contains(id) || privateNoteIds.contains(id)) id,
     };
   }
 
-  /// The sessions [kind] may use: public ones, and private ones too for the
-  /// briefing. A draft of [kind] is shown only when every session it used
-  /// is still in here.
-  Set<String> allowedIdsFor(WritingKind kind) =>
-      kind.allowsPrivate ? {...publicIds, ...privateIds} : publicIds;
+  /// The sessions [kind] may use: public ones without private notes, and
+  /// every session for the briefing. A draft of [kind] is shown only when
+  /// every session it used is still in here.
+  Set<String> allowedIdsFor(WritingKind kind) => kind.allowsPrivate
+      ? {...publicIds, ...privateIds}
+      : publicIds.difference(privateNoteIds);
 
   /// The summaries [kind] is written from, in conference order.
   List<WritingSource> sourcesFor(WritingKind kind) {
@@ -135,6 +143,7 @@ final writingMaterialProvider =
         final store = await ref.read(summaryStoreProvider)();
         final sources = <WritingSource>[];
         final privateSources = <WritingSource>[];
+        final privateNoteIds = <String>{};
         var without = 0;
         var privateWithout = 0;
         var private = 0;
@@ -156,12 +165,17 @@ final writingMaterialProvider =
                 without++;
               }
             } else {
-              (a.isPrivate ? privateSources : sources).add(
+              // A summary of a public session may still repeat its private
+              // thoughts or reflections; one saved before that was
+              // recorded may too (Codex review round 29).
+              final private = a.isPrivate || summary.mayHavePrivateNotes;
+              if (!a.isPrivate && private) privateNoteIds.add(a.id);
+              (private ? privateSources : sources).add(
                 WritingSource(
                   activityId: a.id,
                   title: a.title,
                   summary: summary,
-                  isPrivate: a.isPrivate,
+                  isPrivate: private,
                 ),
               );
             }
@@ -191,6 +205,7 @@ final writingMaterialProvider =
           privateWithoutSummary: privateWithout,
           privateUnreadable: privateUnreadable,
           listedOrder: [for (final a in activities) a.id],
+          privateNoteIds: privateNoteIds,
         );
       },
     );

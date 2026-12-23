@@ -485,6 +485,9 @@ class _ConferenceWritingScreenState
     final sources = m.sourcesFor(_kind);
     final n = sources.length;
     final privateUsed = sources.where((s) => s.isPrivate).length;
+    final notesUsed = sources
+        .where((s) => m.privateNoteIds.contains(s.activityId))
+        .length;
     final without = m.withoutSummaryFor(_kind);
     final unreadable = m.unreadableFor(_kind);
     final notes = <String>[
@@ -492,6 +495,12 @@ class _ConferenceWritingScreenState
         '$without ${without == 1 ? 'session has' : 'sessions have'} '
             'no summary yet. Make one on the session\'s Summary tab to '
             'include it.',
+      if (!_kind.allowsPrivate && m.privateNoteIds.isNotEmpty)
+        '${m.privateNoteIds.length} '
+            '${m.privateNoteIds.length == 1 ? 'session is' : 'sessions are'} '
+            'left out because ${m.privateNoteIds.length == 1 ? 'its summary' : 'their summaries'} '
+            'may include private thoughts. Only the briefing uses '
+            '${m.privateNoteIds.length == 1 ? 'it' : 'them'}.',
       if (!_kind.allowsPrivate && m.privateLeftOut > 0)
         '${m.privateLeftOut} private '
             '${m.privateLeftOut == 1 ? 'session is' : 'sessions are'} left '
@@ -510,9 +519,15 @@ class _ConferenceWritingScreenState
       ),
       if (privateUsed > 0)
         Text(
-          'Includes $privateUsed private '
-          '${privateUsed == 1 ? 'session' : 'sessions'}. Keep this briefing '
-          'internal.',
+          [
+            if (privateUsed > notesUsed)
+              'Includes ${privateUsed - notesUsed} private '
+                  '${privateUsed - notesUsed == 1 ? 'session' : 'sessions'}.',
+            if (notesUsed > 0)
+              'Includes private thoughts from $notesUsed '
+                  '${notesUsed == 1 ? 'session' : 'sessions'}.',
+            'Keep this briefing internal.',
+          ].join(' '),
           key: const Key('writing-private-included'),
         ),
       for (final note in notes) Text(note, style: muted),

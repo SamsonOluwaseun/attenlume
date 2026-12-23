@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 
 import '../models/media.dart';
+import '../services/private_notes.dart';
 import '../transcription/transcript.dart';
 
 /// What a line of session material is (P3-02, ADR-076 item 5).
@@ -41,7 +42,7 @@ typedef MaterialBookmark = ({int offsetMs, String? label, String? note});
 /// (with the user's corrections), bookmarks and notes, nothing else
 /// (ADR-076 item 5). Speech inside an active cut is left out.
 class SessionMaterial {
-  SessionMaterial._(this.title, this.lines);
+  SessionMaterial._(this.title, this.lines, {this.hasPrivateNotes = false});
 
   factory SessionMaterial.build({
     required String title,
@@ -100,10 +101,24 @@ class SessionMaterial {
     return SessionMaterial._(
       _clean(title),
       List.unmodifiable([...notes, ...timed]),
+      hasPrivateNotes:
+          bookmarks.any(
+            (b) => b.label?.trim() == privateThoughtLabel && !_cutAt(b, cut),
+          ) ||
+          (notesMd ?? '').contains(privateReflectionMarker) ||
+          (notesMd ?? '').contains(privateReflectionEndMarker),
     );
   }
 
+  static bool _cutAt(MaterialBookmark b, bool Function(Duration) cut) =>
+      b.offsetMs < 0 || cut(Duration(milliseconds: b.offsetMs));
+
   final String title;
+
+  /// True when a private thought bookmark or a private reflection in the
+  /// notes is part of the material (FR-EXP-10). A summary made from it may
+  /// repeat private words, so only the internal briefing uses it.
+  final bool hasPrivateNotes;
 
   /// Notes first, then timed lines in order.
   final List<MaterialLine> lines;

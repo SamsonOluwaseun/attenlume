@@ -145,6 +145,11 @@ class ConferenceWriter {
       sourcesFingerprint: writingSourcesFingerprint(sources, context: context),
       sessionIds: fitted.sessionIds,
       sessionsLeftOut: fitted.leftOut,
+      privateSessionIds: [
+        for (final s in sources)
+          if (s.isPrivate && fitted.sessionIds.contains(s.activityId))
+            s.activityId,
+      ],
     );
   }
 

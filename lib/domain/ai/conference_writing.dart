@@ -138,8 +138,12 @@ class WritingDraft {
     required List<String> sessionIds,
     this.sessionsLeftOut = 0,
     this.edited = false,
+    List<String>? privateSessionIds,
   }) : createdAt = createdAt.toUtc(),
-       sessionIds = List.unmodifiable(sessionIds) {
+       sessionIds = List.unmodifiable(sessionIds),
+       privateSessionIds = privateSessionIds == null
+           ? null
+           : List.unmodifiable(privateSessionIds) {
     if (text.trim().isEmpty) throw ArgumentError('Empty draft');
     // Every draft is written from at least one session; an empty list would
     // let a draft skip the privacy check that compares its sessions.
@@ -165,6 +169,15 @@ class WritingDraft {
   /// True once the user changed the text.
   final bool edited;
 
+  /// Sessions given to the model that were private or whose summary may
+  /// hold private notes. Null for a draft saved before this was recorded:
+  /// not known, so treated as private.
+  final List<String>? privateSessionIds;
+
+  /// True unless the draft is known to use no private material.
+  bool get mayUsePrivate =>
+      privateSessionIds == null || privateSessionIds!.isNotEmpty;
+
   WritingDraft withText(String value) => WritingDraft(
     conferenceId: conferenceId,
     kind: kind,
@@ -175,6 +188,7 @@ class WritingDraft {
     sessionIds: sessionIds,
     sessionsLeftOut: sessionsLeftOut,
     edited: true,
+    privateSessionIds: privateSessionIds,
   );
 
   Map<String, Object> toJson() => {
@@ -188,6 +202,7 @@ class WritingDraft {
     'sessionIds': sessionIds,
     'sessionsLeftOut': sessionsLeftOut,
     'edited': edited,
+    'privateSessionIds': ?privateSessionIds,
   };
 
   factory WritingDraft.fromJson(Object? json) {
@@ -201,7 +216,12 @@ class WritingDraft {
         json['sourcesFingerprint'] is! String ||
         json['sessionIds'] is! List ||
         json['sessionsLeftOut'] is! int ||
-        json['edited'] is! bool) {
+        json['edited'] is! bool ||
+        (json['privateSessionIds'] != null &&
+            (json['privateSessionIds'] is! List ||
+                (json['privateSessionIds'] as List).any(
+                  (i) => i is! String,
+                )))) {
       throw const FormatException('Invalid writing draft');
     }
     final kind = WritingKind.fromKey(json['kind'] as String);
@@ -221,6 +241,7 @@ class WritingDraft {
         sessionIds: ids.cast<String>(),
         sessionsLeftOut: json['sessionsLeftOut'] as int,
         edited: json['edited'] as bool,
+        privateSessionIds: (json['privateSessionIds'] as List?)?.cast<String>(),
       );
     } on ArgumentError {
       throw const FormatException('Invalid writing draft');

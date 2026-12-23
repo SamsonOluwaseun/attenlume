@@ -41,6 +41,7 @@ class SessionSummary {
     List<String> questions = const [],
     this.chunkCount = 1,
     this.leftOut = 0,
+    this.hasPrivateNotes,
   }) : activityId = validateTranscriptId(activityId),
        createdAt = createdAt.toUtc(),
        points = List.unmodifiable(points),
@@ -68,6 +69,14 @@ class SessionSummary {
   /// session and were therefore dropped.
   final int leftOut;
 
+  /// Whether the material held private thoughts or reflections
+  /// ([SessionMaterial.hasPrivateNotes]). Null for a summary saved before
+  /// this was recorded, so it is not known.
+  final bool? hasPrivateNotes;
+
+  /// True unless the summary is known to hold no private notes.
+  bool get mayHavePrivateNotes => hasPrivateNotes != false;
+
   Map<String, Object?> toJson() => {
     'version': 1,
     'activityId': activityId,
@@ -80,6 +89,7 @@ class SessionSummary {
     'questions': questions,
     'chunkCount': chunkCount,
     'leftOut': leftOut,
+    'hasPrivateNotes': ?hasPrivateNotes,
   };
 
   factory SessionSummary.fromJson(Map<String, dynamic> json) {
@@ -94,6 +104,7 @@ class SessionSummary {
         json['questions'] is! List ||
         json['chunkCount'] is! int ||
         json['leftOut'] is! int ||
+        (json['hasPrivateNotes'] != null && json['hasPrivateNotes'] is! bool) ||
         (json['questions'] as List).any((q) => q is! String)) {
       throw const FormatException('Invalid summary fields or version');
     }
@@ -110,6 +121,7 @@ class SessionSummary {
       questions: List<String>.from(json['questions'] as List),
       chunkCount: json['chunkCount'] as int,
       leftOut: json['leftOut'] as int,
+      hasPrivateNotes: json['hasPrivateNotes'] as bool?,
     );
   }
 }

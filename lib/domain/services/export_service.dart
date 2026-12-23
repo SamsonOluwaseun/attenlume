@@ -825,6 +825,7 @@ class ExportService {
                 for (final a in all)
                   if (a.isPrivate) a.id,
               },
+              includePrivate: request.includePrivate,
             )
           : const [],
     );
@@ -1033,6 +1034,7 @@ class ExportService {
     String conferenceId, {
     required Set<String> chosen,
     required Set<String> privateIds,
+    required bool includePrivate,
   }) async {
     final WritingStore store;
     try {
@@ -1049,8 +1051,12 @@ class ExportService {
         continue;
       }
       if (draft == null || !draft.sessionIds.every(chosen.contains)) continue;
-      final usesPrivate = draft.sessionIds.any(privateIds.contains);
-      if (usesPrivate && !kind.allowsPrivate) continue;
+      // Private sessions, and public ones whose summaries held private
+      // thoughts or reflections, as recorded in the draft; a draft from
+      // before that record counts as private (Codex review round 29).
+      final usesPrivate =
+          draft.sessionIds.any(privateIds.contains) || draft.mayUsePrivate;
+      if (usesPrivate && (!kind.allowsPrivate || !includePrivate)) continue;
       drafts.add(ExportedWritingDraft(draft, usesPrivate: usesPrivate));
     }
     return drafts;

@@ -682,6 +682,7 @@ void main() {
       String text,
       List<String> sessionIds, {
       bool edited = false,
+      List<String>? privateSessionIds = const [],
     }) => WritingStore(mediaRoot).save(
       WritingDraft(
         conferenceId: conferenceId,
@@ -693,6 +694,7 @@ void main() {
         sessionIds: sessionIds,
         sessionsLeftOut: 1,
         edited: edited,
+        privateSessionIds: privateSessionIds,
       ),
     );
 
@@ -761,8 +763,58 @@ void main() {
       final manifest =
           jsonDecode(withPrivate[manifestFileName]!) as Map<String, dynamic>;
       expect(
-        (manifest['writing'] as List).single['uses_private_sessions'],
+        ((manifest['writing'] as List).single as Map)['uses_private_sessions'],
         isTrue,
+      );
+    });
+
+    test('P3-03 a briefing whose public session summary held private '
+        'thoughts needs private items; a public kind never goes (Codex '
+        'review round 29)', () async {
+      final (id, keynote, _) = await conference();
+      await save(
+        id,
+        WritingKind.briefing,
+        'Brief with thoughts.',
+        [keynote.id],
+        privateSessionIds: [keynote.id],
+      );
+      await save(
+        id,
+        WritingKind.linkedin,
+        'Post with thoughts.',
+        [keynote.id],
+        privateSessionIds: [keynote.id],
+      );
+      final without = generatedTexts(await export(id));
+      expect(without.keys.where((k) => k.startsWith('writing/')), isEmpty);
+      final withPrivate = generatedTexts(
+        await export(id, includePrivate: true),
+      );
+      expect(withPrivate.keys.where((k) => k.startsWith('writing/')), [
+        'writing/briefing.md',
+      ]);
+      expect(withPrivate['writing/briefing.md'], contains('Keep it internal'));
+    });
+
+    test('P3-03 a draft saved before private material was recorded counts '
+        'as private (Codex review round 29)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.briefing, 'Old brief.', [
+        keynote.id,
+      ], privateSessionIds: null);
+      await save(id, WritingKind.outline, 'Old outline.', [
+        keynote.id,
+      ], privateSessionIds: null);
+      expect(
+        generatedTexts(await export(id)).keys
+            .where((k) => k.startsWith('writing/')),
+        isEmpty,
+      );
+      expect(
+        generatedTexts(await export(id, includePrivate: true)).keys
+            .where((k) => k.startsWith('writing/')),
+        ['writing/briefing.md'],
       );
     });
 
