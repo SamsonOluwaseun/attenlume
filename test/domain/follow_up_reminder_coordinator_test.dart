@@ -2066,6 +2066,40 @@ void main() {
     expect(scheduler.cancelled, isNot(contains(fired.id)));
   });
 
+  test('P3-05 FR-ACT-08 opening the app after a top-up for reminders that '
+      'share one time does not re-arm the prompt a minute later (Codex '
+      'review round 25)', () async {
+    final conf = await t.conference();
+    for (var i = 0; i < 5; i++) {
+      await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Shared $i',
+        followUpText: 'Follow up $i',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+    }
+    final capped = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: scheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 3,
+    );
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 5, 8, 0));
+
+    // The prompt fires and the user opens the app, but no slot has freed.
+    t.clock.set(DateTime.utc(2026, 11, 5, 8, 0, 30));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeTopUpUtc, isNull);
+
+    // Opening it again a few minutes later does not start a cycle either.
+    t.clock.set(DateTime.utc(2026, 11, 5, 8, 5));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeTopUpUtc, isNull);
+  });
+
   test('P3-05 FR-ACT-08 top-up uses one-hour lead time ahead of first '
       'overflow and clamps to one minute from now', () async {
     final conf = await t.conference();
