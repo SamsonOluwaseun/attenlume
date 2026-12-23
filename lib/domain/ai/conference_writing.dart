@@ -529,6 +529,12 @@ String writingPrompt(WritingContext context, List<String> lines) {
       // Always shorter, so the loop ends.
       b.summary = shorter.length < b.summary.length ? shorter : '';
     }
+    // No whole sentence of the summary fits and its points went first:
+    // the first point comes back, to be shortened below if need be, so
+    // usable material is still written from (Codex review round 62).
+    if (b.summary.isEmpty && b.items.isEmpty && b.firstItem != null) {
+      b.addItem(b.firstItem!);
+    }
     // A points-only session kept one point; if that point alone is too
     // long it is shortened too, never sent over budget (Codex review
     // round 21).
@@ -560,7 +566,8 @@ String _oneLine(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
 
 class _Block {
   _Block(this.activityId, this.code, this.header, this.summary, this.items)
-    : _itemTokens = [for (final i in items) _lineTokens('$code $i')] {
+    : firstItem = items.isEmpty ? null : items.first,
+      _itemTokens = [for (final i in items) _lineTokens('$code $i')] {
     _itemTotal = _itemTokens.fold(0, (n, t) => n + t);
   }
 
@@ -571,6 +578,10 @@ class _Block {
   String header;
   String summary;
   final List<String> items;
+
+  /// The session's first point or follow-up as given, so it can stand in
+  /// when nothing else of the session fits (Codex review round 62).
+  final String? firstItem;
   final List<int> _itemTokens;
   late int _itemTotal;
 
@@ -582,6 +593,14 @@ class _Block {
     final cost = _itemTokens.removeLast();
     _itemTotal -= cost;
     return cost;
+  }
+
+  /// Adds a point or follow-up at the end, keeping the cached cost right.
+  void addItem(String item) {
+    items.add(item);
+    final cost = _lineTokens('$code $item');
+    _itemTokens.add(cost);
+    _itemTotal += cost;
   }
 
   /// Replaces the last point or follow-up, keeping the cached cost right.

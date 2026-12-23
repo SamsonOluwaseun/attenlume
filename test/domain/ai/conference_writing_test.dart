@@ -206,6 +206,26 @@ void main() {
       expect(fitted.lines.last, endsWith('weekly.'));
     });
 
+    test('P3-03 a lone session whose summary cannot fit is written from its '
+        'first point (Codex review round 62)', () {
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          summary: summaryOf(
+            'a',
+            text:
+                'Teams that publish data products with owners, contracts '
+                'and service levels saw adoption rise steadily all year.',
+            points: 3,
+            followUps: 0,
+          ),
+        ),
+      ], 22);
+      expect(fitted.sessionIds, ['a']);
+      expect(fitted.lines, contains('[S1] POINT: Point 0 of a'));
+      expect(fitted.lines.any((l) => l.contains('SUMMARY')), isFalse);
+    });
+
     test('P3-03 summaries opening with a long sentence are kept whole and '
         'sessions left out instead (Codex review round 59)', () {
       const long =
