@@ -331,6 +331,29 @@ void main() {
     expect(find.text('Post'), findsNothing);
   });
 
+  testWidgets('P3-03 a public draft stays hidden while a session it used has '
+      'an unreadable summary (Codex review round 32)', (tester) async {
+    store.drafts[WritingKind.blog] = saved(WritingKind.blog, 'Blog');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: WritingMaterial(
+        context: const WritingContext(conferenceName: 'Samlytics'),
+        sources: [source('s0')],
+        withoutSummary: 0,
+        privateLeftOut: 0,
+        unreadable: 1,
+        listedPublicIds: const {'s0', 's1'},
+        listedOrder: const ['s0', 's1'],
+        unreadableIds: const {'s1'},
+      ),
+    );
+    await tester.tap(find.byKey(const Key('writing-kind-blog')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-private')), findsOneWidget);
+    expect(find.text('Blog'), findsNothing);
+  });
+
   testWidgets('P3-03 with summaries that cannot be used for a kind, it does '
       'not say there are none (Codex review round 30)', (tester) async {
     await pump(

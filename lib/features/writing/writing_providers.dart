@@ -26,6 +26,7 @@ class WritingMaterial {
     this.privateUnreadable = 0,
     this.listedOrder,
     this.privateNoteIds = const {},
+    this.unreadableIds = const {},
   });
 
   final WritingContext context;
@@ -63,6 +64,11 @@ class WritingMaterial {
   /// [privateSources]: only the briefing uses them.
   final Set<String> privateNoteIds;
 
+  /// Sessions not marked private whose summary could not be read, so its
+  /// privacy cannot be checked: drafts using them are treated as private,
+  /// as in exports (Codex review round 32).
+  final Set<String> unreadableIds;
+
   /// Sessions that exist now and are not private, with or without a summary
   /// (defaults to the sources). A draft is shown only when every session it
   /// used is in here: one marked private since, or deleted after being
@@ -78,7 +84,10 @@ class WritingMaterial {
     final public = publicIds;
     return {
       for (final id in listed)
-        if (!public.contains(id) || privateNoteIds.contains(id)) id,
+        if (!public.contains(id) ||
+            privateNoteIds.contains(id) ||
+            unreadableIds.contains(id))
+          id,
     };
   }
 
@@ -87,7 +96,7 @@ class WritingMaterial {
   /// every session it used is still in here.
   Set<String> allowedIdsFor(WritingKind kind) => kind.allowsPrivate
       ? {...publicIds, ...privateIds}
-      : publicIds.difference(privateNoteIds);
+      : publicIds.difference(privateNoteIds).difference(unreadableIds);
 
   /// The summaries [kind] is written from, in conference order.
   List<WritingSource> sourcesFor(WritingKind kind) {
@@ -144,6 +153,7 @@ final writingMaterialProvider =
         final sources = <WritingSource>[];
         final privateSources = <WritingSource>[];
         final privateNoteIds = <String>{};
+        final unreadableIds = <String>{};
         var without = 0;
         var privateWithout = 0;
         var private = 0;
@@ -184,6 +194,7 @@ final writingMaterialProvider =
               privateUnreadable++;
             } else {
               unreadable++;
+              unreadableIds.add(a.id);
             }
           }
         }
@@ -206,6 +217,7 @@ final writingMaterialProvider =
           privateUnreadable: privateUnreadable,
           listedOrder: [for (final a in activities) a.id],
           privateNoteIds: privateNoteIds,
+          unreadableIds: unreadableIds,
         );
       },
     );
