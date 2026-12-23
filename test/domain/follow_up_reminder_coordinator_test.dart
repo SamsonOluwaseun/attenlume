@@ -804,7 +804,10 @@ void main() {
     final latest11 = ordered.skip(59).map((a) => a.id).toSet();
     expect(scheduler.activeScheduledIds, earliest59);
     expect(scheduler.activeScheduledIds.intersection(latest11), isEmpty);
-    expect(scheduler.activeTopUpUtc, ordered[58].followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      ordered[0].followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
     expect((await t.activities.listPendingReminders()), hasLength(70));
   });
@@ -850,7 +853,10 @@ void main() {
       scheduler.activeScheduledIds,
       ordered.sublist(1, 60).map((a) => a.id).toSet(),
     );
-    expect(scheduler.activeTopUpUtc, sixtieth.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      ordered[1].followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
 
     // Reopening the earliest cancels the 60th before rescheduling #1.
@@ -868,7 +874,10 @@ void main() {
       scheduler.activeScheduledIds,
       ordered.take(59).map((a) => a.id).toSet(),
     );
-    expect(scheduler.activeTopUpUtc, ordered[58].followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      earliest.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
   });
 
@@ -924,7 +933,10 @@ void main() {
       scheduler.activeScheduledIds,
       ordered.take(59).map((a) => a.id).toSet(),
     );
-    expect(scheduler.activeTopUpUtc, ordered[58].followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      ordered[0].followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
 
     // Adding a new earliest reminder cancels #59 before scheduling #0.
@@ -954,7 +966,10 @@ void main() {
       newEarliest.id,
       ...ordered.take(58).map((a) => a.id),
     });
-    expect(scheduler.activeTopUpUtc, ordered[57].followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      earliestTime.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
     expect(
       (await t.activities.get(latestInWindow.id))!.followUpReminderUtc,
@@ -1014,22 +1029,31 @@ void main() {
 
     await capped.rescheduleAllPending();
     expect(scheduler.activeScheduledIds, {a1.id, a2.id});
-    expect(scheduler.activeTopUpUtc, a2.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      a1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
-    // Remove a1 -> promotes b1, top-up moves to b1.
+    // Remove a1 -> promotes b1, top-up moves to a2 + 1min.
     scheduler.clearLog();
     await capped.removeReminder(a1.id);
     expect(scheduler.activeScheduledIds, {a2.id, b1.id});
-    expect(scheduler.activeTopUpUtc, b1.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      a2.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
-    // Delete a2 -> promotes b2, top-up moves to b2.
+    // Delete a2 -> promotes b2, top-up moves to b1 + 1min.
     scheduler.clearLog();
     await t.activities.delete(a2.id);
     await capped.onActivityDeleted(a2.id);
     expect(scheduler.activeScheduledIds, {b1.id, b2.id});
-    expect(scheduler.activeTopUpUtc, b2.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      b1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Push b1 beyond b4 -> cancels b1, promotes b3, returns queued.
@@ -1040,7 +1064,10 @@ void main() {
     );
     expect(pushBackStatus, ReminderScheduleStatus.queued);
     expect(scheduler.activeScheduledIds, {b2.id, b3.id});
-    expect(scheduler.activeTopUpUtc, b3.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      b2.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Create earlier c1 in confA, archive confA -> promotes waiting b3.
@@ -1052,14 +1079,20 @@ void main() {
     );
     await capped.rescheduleAllPending();
     expect(scheduler.activeScheduledIds, {c1.id, b2.id});
-    expect(scheduler.activeTopUpUtc, b2.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      c1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     scheduler.clearLog();
     await t.conferences.archive(confA.id);
     await capped.onConferenceArchived(confA.id);
     expect(scheduler.activeScheduledIds, {b2.id, b3.id});
-    expect(scheduler.activeTopUpUtc, b3.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      b2.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Restore confA -> c1 displaces b3.
@@ -1067,7 +1100,10 @@ void main() {
     await t.conferences.unarchive(confA.id);
     await capped.onConferenceRestored(confA.id);
     expect(scheduler.activeScheduledIds, {c1.id, b2.id});
-    expect(scheduler.activeTopUpUtc, b2.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      c1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Delete confA -> cancels c1 and promotes b3 back into the window.
@@ -1075,7 +1111,10 @@ void main() {
     await t.conferences.delete(confA.id);
     await capped.onConferenceDeleted([c1.id]);
     expect(scheduler.activeScheduledIds, {b2.id, b3.id});
-    expect(scheduler.activeTopUpUtc, b3.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      b2.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Remove b4 (3 eligible remain: b2, b3, b1) -> top-up cancelled before b1 scheduled.
@@ -1125,7 +1164,10 @@ void main() {
       scheduler.activeScheduledIds,
       ordered.take(59).map((a) => a.id).toSet(),
     );
-    expect(scheduler.activeTopUpUtc, ordered[58].followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      ordered[0].followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 60);
 
     final firstScheduleIndex = scheduler.events.indexWhere(
@@ -1173,9 +1215,12 @@ void main() {
 
     await capped.rescheduleAllPending();
     expect(scheduler.activeScheduledIds, {elapsedAct.id});
-    // First overflow (future1) is at 11:00; 11:00 - 1h = 10:00, clamped to
-    // now + 1min = 10:01.
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 4, 10, 1));
+    // Earliest window reminder (elapsedAct) is at 10:05, so top-up is at
+    // 10:05 + 1min = 10:06.
+    expect(
+      scheduler.activeTopUpUtc,
+      elapsedAct.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, lessThanOrEqualTo(2));
 
     // Advance clock to 10:06 so elapsedAct is at now - 1min and still known
@@ -1203,11 +1248,9 @@ void main() {
       title: 'Future 0',
       followUpText: 'Quick email',
     );
+    final future0Time = DateTime.utc(2026, 11, 4, 10, 30);
     scheduler.clearLog();
-    final status = await capped.setReminder(
-      future0.id,
-      DateTime.utc(2026, 11, 4, 10, 30),
-    );
+    final status = await capped.setReminder(future0.id, future0Time);
     expect(status, ReminderScheduleStatus.scheduled);
     expect(
       scheduler.events.indexOf('cancel:${future1.id}'),
@@ -1223,13 +1266,16 @@ void main() {
     expect(scheduler.maxConcurrentScheduled, lessThanOrEqualTo(2));
 
     // Marking elapsedAct done cancels it and frees its slot (remainingCap = 2),
-    // reserving one slot for the top-up ahead of future1 (11:00 - 1h = 10:00,
-    // clamped to 10:06 + 1min = 10:07).
+    // reserving one slot for the top-up one minute after the earliest window
+    // reminder (future0 at 10:30 + 1min = 10:31).
     scheduler.clearLog();
     await capped.markDone(elapsedAct.id);
     expect(scheduler.cancelled, contains(elapsedAct.id));
     expect(scheduler.activeScheduledIds, {future0.id});
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 4, 10, 7));
+    expect(
+      scheduler.activeTopUpUtc,
+      future0Time.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, lessThanOrEqualTo(2));
   });
 
@@ -1532,7 +1578,10 @@ void main() {
     expect(scheduler.permissionRequestCount, 1);
     expect(scheduler.scheduled.where((e) => e.$2), isEmpty);
     expect(scheduler.activeScheduledIds, {imported1.id});
-    expect(scheduler.activeTopUpUtc, imported1.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      imported1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 2);
 
     // Case C: permission already granted; no second prompt.
@@ -1664,7 +1713,10 @@ void main() {
       eligibleAct.id,
       newEligibleAct.id,
     });
-    expect(freshScheduler.activeTopUpUtc, newEligibleAct.followUpReminderUtc);
+    expect(
+      freshScheduler.activeTopUpUtc,
+      eligibleAct.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(freshScheduler.maxConcurrentScheduled, 3);
 
     // Later passes read the OS list again (round 22) but seed nothing new,
@@ -1766,11 +1818,15 @@ void main() {
       maxScheduledReminders: 3,
     );
 
-    // 5 future reminders with cap 3 -> 2 reminders + 1 top-up at r2's time.
+    // 5 future reminders with cap 3 -> 2 reminders + 1 top-up one minute
+    // after r1.
     final count = await capped.rescheduleAllPending();
     expect(count, 2);
     expect(scheduler.activeScheduledIds, {r1.id, r2.id});
-    expect(scheduler.activeTopUpUtc, r2.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      r1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
     // Mark r1 and r2 done so they are cancelled and 3 future reminders remain
@@ -1861,7 +1917,10 @@ void main() {
     expect(scheduler.cancelled, isNot(contains(e2.id)));
     expect(count, 1);
     expect(scheduler.activeScheduledIds, {e1.id, e2.id, f1.id});
-    expect(scheduler.activeTopUpUtc, f1.followUpReminderUtc);
+    expect(
+      scheduler.activeTopUpUtc,
+      f1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 4);
 
     // Remove f3 and f4 so only 2 future reminders remain (exact fit with 2
@@ -1922,7 +1981,10 @@ void main() {
       lessThan(firstScheduleIdx),
     );
     expect(coldScheduler.activeScheduledIds, {e1.id, e2.id, f1.id});
-    expect(coldScheduler.activeTopUpUtc, f1.followUpReminderUtc);
+    expect(
+      coldScheduler.activeTopUpUtc,
+      f1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(coldScheduler.maxConcurrentScheduled, lessThanOrEqualTo(4));
 
     // 3 elapsed known scheduled with cap 4 -> remainingCap = 1: 1 future, no
@@ -2101,19 +2163,46 @@ void main() {
     expect(freshScheduler.cancelled, contains(gone.id));
   });
 
-  test('P3-05 FR-ACT-08 opening the app after a top-up for reminders that '
-      'share one time does not re-arm the prompt a minute later (Codex '
-      'review round 25)', () async {
+  test('P3-05 FR-ACT-08 top-up fires one minute after earliest window '
+      'reminder and advances when that reminder fires (Codex review round '
+      '27)', () async {
     final conf = await t.conference();
-    for (var i = 0; i < 5; i++) {
-      await t.activities.create(
-        conferenceId: conf.id,
-        typeId: builtinTypeId('business_conversation'),
-        title: 'Shared $i',
-        followUpText: 'Follow up $i',
-        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
-      );
-    }
+    final r1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'R1',
+      followUpText: 'Follow up 1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+    );
+    final r2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'R2',
+      followUpText: 'Follow up 2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
+    );
+    final r3 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'R3',
+      followUpText: 'Follow up 3',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'R4',
+      followUpText: 'Follow up 4',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'R5',
+      followUpText: 'Follow up 5',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
+
     final capped = FollowUpReminderCoordinator(
       activities: t.activities,
       conferences: t.conferences,
@@ -2121,35 +2210,131 @@ void main() {
       clock: t.clock.call,
       maxScheduledReminders: 3,
     );
-    await capped.rescheduleAllPending();
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 5, 8, 0));
 
-    // The prompt fires and the user opens the app, but no slot has freed.
-    t.clock.set(DateTime.utc(2026, 11, 5, 8, 0, 30));
     await capped.rescheduleAllPending();
-    expect(scheduler.activeTopUpUtc, isNull);
+    expect(scheduler.activeScheduledIds, {r1.id, r2.id});
+    expect(
+      scheduler.activeTopUpUtc,
+      r1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
+    expect(scheduler.maxConcurrentScheduled, 3);
 
-    // Opening it again a few minutes later does not start a cycle either.
-    t.clock.set(DateTime.utc(2026, 11, 5, 8, 5));
+    // After the 09:00 reminder fires and the OS no longer holds it as pending,
+    // reconciling promotes one waiting reminder and moves the top-up to 10:01.
+    t.clock.set(DateTime.utc(2026, 11, 5, 9, 2));
+    scheduler.activeScheduledIds.remove(r1.id);
+    scheduler.clearLog();
+
     await capped.rescheduleAllPending();
-    expect(scheduler.activeTopUpUtc, isNull);
+    expect(scheduler.activeScheduledIds, {r2.id, r3.id});
+    expect(
+      scheduler.activeTopUpUtc,
+      r2.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
+    expect(scheduler.cancelled, isNot(contains(r1.id)));
+    expect(scheduler.maxConcurrentScheduled, 3);
   });
 
-  test('P3-05 FR-ACT-08 top-up uses one-hour lead time ahead of first '
-      'overflow and clamps to one minute from now', () async {
+  test('P3-05 FR-ACT-08 cold launch after a fired top-up schedules the next '
+      'top-up after the earliest window reminder rather than one minute from '
+      'now (Codex review round 27)', () async {
     final conf = await t.conference();
+    final w1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'W1',
+      followUpText: 'Follow up 1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 11, 30),
+    );
+    final w2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'W2',
+      followUpText: 'Follow up 2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'O1',
+      followUpText: 'Follow up 3',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'O2',
+      followUpText: 'Follow up 4',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
+    );
 
-    // Case 1: window ends at 09:00 and first overflow is also 09:00 -> top-up
-    // scheduled at 08:00.
-    final sameBoundary = <Activity>[];
-    for (var i = 0; i < 4; i++) {
-      sameBoundary.add(
+    final freshScheduler = FakeFollowUpReminderScheduler();
+    addTearDown(freshScheduler.dispose);
+    freshScheduler.activeScheduledIds.addAll({w1.id, w2.id});
+    final freshCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: freshScheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 3,
+    );
+
+    // Cold launch just after a fired 11:00 top-up with the same window pending.
+    final coldLaunchNow = DateTime.utc(2026, 11, 5, 11, 0, 30);
+    t.clock.set(coldLaunchNow);
+    await freshCoordinator.rescheduleAllPending();
+
+    expect(freshScheduler.activeScheduledIds, {w1.id, w2.id});
+    expect(
+      freshScheduler.activeTopUpUtc,
+      w1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
+    expect(
+      freshScheduler.activeTopUpUtc,
+      isNot(coldLaunchNow.add(const Duration(minutes: 1))),
+    );
+    expect(freshScheduler.maxConcurrentScheduled, 3);
+
+    // When the earliest window reminder crosses into the past while scheduling
+    // is in flight, the top-up clamps to one minute from now.
+    final clampScheduler = FakeFollowUpReminderScheduler();
+    addTearDown(clampScheduler.dispose);
+    final clampNowAfter = DateTime.utc(2026, 11, 5, 11, 30, 10);
+    clampScheduler.onSchedule = (activity) async {
+      if (activity.id == w2.id) {
+        t.clock.set(clampNowAfter);
+      }
+    };
+    final clampCoordinator = FollowUpReminderCoordinator(
+      activities: t.activities,
+      conferences: t.conferences,
+      scheduler: clampScheduler,
+      clock: t.clock.call,
+      maxScheduledReminders: 3,
+    );
+
+    t.clock.set(DateTime.utc(2026, 11, 5, 11, 29, 50));
+    await clampCoordinator.rescheduleAllPending();
+    expect(
+      clampScheduler.activeTopUpUtc,
+      clampNowAfter.add(const Duration(minutes: 1)),
+    );
+  });
+
+  test('P3-05 FR-ACT-08 reminders sharing one time schedule top-up one '
+      'minute after and do not cycle after firing (Codex review round '
+      '27)', () async {
+    final conf = await t.conference();
+    final sharedTime = DateTime.utc(2026, 11, 5, 9, 0);
+    final shared = <Activity>[];
+    for (var i = 0; i < 5; i++) {
+      shared.add(
         await t.activities.create(
           conferenceId: conf.id,
           typeId: builtinTypeId('business_conversation'),
-          title: 'Boundary $i',
+          title: 'Shared $i',
           followUpText: 'Follow up $i',
-          followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+          followUpReminderUtc: sharedTime,
         ),
       );
     }
@@ -2160,47 +2345,63 @@ void main() {
       clock: t.clock.call,
       maxScheduledReminders: 3,
     );
-    final sameCount = await capped.rescheduleAllPending();
-    expect(sameCount, 2);
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 5, 8, 0));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {shared[0].id, shared[1].id});
+    expect(
+      scheduler.activeTopUpUtc,
+      sharedTime.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
 
-    // Case 2: first overflow two days after window end -> top-up scheduled at
-    // window end (2026-11-05 09:00).
-    for (final act in sameBoundary.skip(2)) {
-      await t.activities.setFollowUpReminder(
-        act.id,
-        DateTime.utc(2026, 11, 7, 9, 0),
-      );
-    }
-    scheduler.clearLog();
-    final farCount = await capped.rescheduleAllPending();
-    expect(farCount, 2);
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 5, 9, 0));
-    expect(scheduler.maxConcurrentScheduled, 3);
+    // The 09:01 prompt fires and the user opens the app: all reminders have
+    // now elapsed, so no 09:02 or repeating top-up is scheduled.
+    t.clock.set(DateTime.utc(2026, 11, 5, 9, 1, 30));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeTopUpUtc, isNull);
 
-    // Case 3: first overflow due within the hour -> top-up clamped to one
-    // minute from now (2026-11-04 10:01).
-    await t.activities.setFollowUpReminder(
-      sameBoundary[0].id,
-      DateTime.utc(2026, 11, 4, 10, 15),
+    // After the delivered reminders leave the OS pending list, still no cycle.
+    scheduler.activeScheduledIds.remove(shared[0].id);
+    scheduler.activeScheduledIds.remove(shared[1].id);
+    t.clock.set(DateTime.utc(2026, 11, 5, 9, 5));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeTopUpUtc, isNull);
+
+    // Future waiting reminders behind a future window reminder arm a top-up
+    // for one minute after that new earliest window reminder.
+    final f1 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 1',
+      followUpText: 'Follow up F1',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 10, 0),
     );
-    await t.activities.setFollowUpReminder(
-      sameBoundary[1].id,
-      DateTime.utc(2026, 11, 4, 10, 20),
+    final f2 = await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 2',
+      followUpText: 'Follow up F2',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 11, 0),
     );
-    await t.activities.setFollowUpReminder(
-      sameBoundary[2].id,
-      DateTime.utc(2026, 11, 4, 10, 30),
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 3',
+      followUpText: 'Follow up F3',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 12, 0),
     );
-    await t.activities.setFollowUpReminder(
-      sameBoundary[3].id,
-      DateTime.utc(2026, 11, 4, 10, 45),
+    await t.activities.create(
+      conferenceId: conf.id,
+      typeId: builtinTypeId('business_conversation'),
+      title: 'Future 4',
+      followUpText: 'Follow up F4',
+      followUpReminderUtc: DateTime.utc(2026, 11, 5, 13, 0),
     );
-    scheduler.clearLog();
-    final soonCount = await capped.rescheduleAllPending();
-    expect(soonCount, 2);
-    expect(scheduler.activeTopUpUtc, DateTime.utc(2026, 11, 4, 10, 1));
+    await capped.rescheduleAllPending();
+    expect(scheduler.activeScheduledIds, {f1.id, f2.id});
+    expect(
+      scheduler.activeTopUpUtc,
+      f1.followUpReminderUtc!.add(const Duration(minutes: 1)),
+    );
     expect(scheduler.maxConcurrentScheduled, 3);
   });
 }

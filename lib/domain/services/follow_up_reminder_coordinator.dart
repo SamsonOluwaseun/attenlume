@@ -35,10 +35,10 @@ class FollowUpReminderCoordinator {
   /// AlarmManager's 500 alarms-per-UID limit).
   static const int androidMaxScheduledReminders = 400;
 
-  /// How far ahead of the first overflow reminder to schedule the top-up
-  /// prompt so waiting reminders sharing a boundary timestamp (such as
-  /// "Tomorrow 09:00") are not already due when the prompt appears.
-  static const Duration topUpLeadTime = Duration(hours: 1);
+  /// How long after the earliest scheduled reminder the top-up prompt fires:
+  /// by then that reminder has been delivered and its slot is free, so
+  /// opening the app can always schedule at least one waiting reminder.
+  static const Duration topUpAfterSlotFrees = Duration(minutes: 1);
 
   /// Minimum delay from now when scheduling a top-up prompt.
   static const Duration minTopUpDelay = Duration(minutes: 1);
@@ -62,10 +62,6 @@ class FollowUpReminderCoordinator {
   Future<void> _pending = Future<void>.value();
   final Map<String, bool?> _knownScheduledIsPrivate = <String, bool?>{};
   DateTime? _knownScheduledTopUpUtc;
-  // The first waiting reminder's time the scheduled top-up was for, and the
-  // one a top-up has already fired for (Codex review round 25).
-  DateTime? _knownScheduledTopUpOverflowUtc;
-  DateTime? _promptedOverflowUtc;
   bool _hasReconciledOnce = false;
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
@@ -254,12 +250,12 @@ class FollowUpReminderCoordinator {
 
     var scheduledCount = 0;
     var filledSlots = 0;
-    DateTime? lastWindowReminderUtc;
+    DateTime? firstWindowReminderUtc;
     void recordWindowReminderTime(DateTime reminderUtc) {
       final utc = reminderUtc.toUtc();
-      if (lastWindowReminderUtc == null ||
-          utc.isAfter(lastWindowReminderUtc!)) {
-        lastWindowReminderUtc = utc;
+      if (firstWindowReminderUtc == null ||
+          utc.isBefore(firstWindowReminderUtc!)) {
+        firstWindowReminderUtc = utc;
       }
     }
 
@@ -425,44 +421,23 @@ class FollowUpReminderCoordinator {
     final elapsedPreviousTopUp =
         _knownScheduledTopUpUtc != null &&
         !_knownScheduledTopUpUtc!.isAfter(topUpNowUtc);
-    if (elapsedPreviousTopUp) {
-      _promptedOverflowUtc = _knownScheduledTopUpOverflowUtc;
-    }
-    final DateTime? firstWaitingUtc = nextOverflowIndex < initialOverflow.length
-        ? initialOverflow[nextOverflowIndex].followUpReminderUtc?.toUtc()
-        : null;
-    // Once the user has been prompted for this group of waiting reminders,
-    // prompt again only when a slot actually frees (the last scheduled
-    // reminder's time), and not at all if that is no earlier than the waiting
-    // reminders themselves, so opening the app does not just re-arm the
-    // prompt a minute later (Codex review round 25).
-    final alreadyPrompted =
-        firstWaitingUtc != null &&
-        _promptedOverflowUtc != null &&
-        _promptedOverflowUtc!.isAtSameMomentAs(firstWaitingUtc);
-    final promptWouldHelp =
-        !alreadyPrompted ||
-        (lastWindowReminderUtc != null &&
-            lastWindowReminderUtc!.isBefore(firstWaitingUtc) &&
-            lastWindowReminderUtc!.isAfter(topUpNowUtc));
 
     final needsTopUp =
-        promptWouldHelp &&
         remainingCap != null &&
         remainingCap >= 2 &&
         !stopNonTargetScheduling &&
         !sawPermissionDenied &&
         !sawUnsupported &&
-        lastWindowReminderUtc != null &&
+        firstWindowReminderUtc != null &&
         nextOverflowIndex < initialOverflow.length;
 
     if (needsTopUp) {
-      final firstOverflowUtc = firstWaitingUtc!;
-      final leadTimeUtc = firstOverflowUtc.subtract(topUpLeadTime);
-      final targetTopUpUtc =
-          !alreadyPrompted && leadTimeUtc.isBefore(lastWindowReminderUtc!)
-          ? leadTimeUtc
-          : lastWindowReminderUtc!;
+      // Prompt at the earliest slot release: just after the earliest
+      // scheduled reminder fires. The time comes from what is scheduled now,
+      // not from prompt history, so answering a prompt (even after a cold
+      // launch) moves the next one on to the next release instead of
+      // re-arming it (Codex review rounds 21, 25 and 27).
+      final targetTopUpUtc = firstWindowReminderUtc!.add(topUpAfterSlotFrees);
       final minTopUpUtc = topUpNowUtc.add(minTopUpDelay);
       final topUpUtc = targetTopUpUtc.isBefore(minTopUpUtc)
           ? minTopUpUtc
@@ -481,10 +456,8 @@ class FollowUpReminderCoordinator {
         final topUpStatus = await scheduler.scheduleTopUp(topUpUtc);
         if (topUpStatus == ReminderScheduleStatus.scheduled) {
           _knownScheduledTopUpUtc = topUpUtc;
-          _knownScheduledTopUpOverflowUtc = firstOverflowUtc;
         } else {
           _knownScheduledTopUpUtc = null;
-          _knownScheduledTopUpOverflowUtc = null;
         }
       }
     } else if (!cancelledTopUp &&
@@ -493,7 +466,6 @@ class FollowUpReminderCoordinator {
             cancelAllOverflow)) {
       await scheduler.cancelTopUp();
       _knownScheduledTopUpUtc = null;
-      _knownScheduledTopUpOverflowUtc = null;
     }
 
     _hasReconciledOnce = true;
