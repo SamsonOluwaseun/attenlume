@@ -98,7 +98,7 @@ void main() {
         'close of the conference stay', () {
       final sources = [
         for (final id in ['a', 'b', 'c', 'd', 'e'])
-          source(id, summary: summaryOf(id, text: 'x' * 400)),
+          source(id, summary: summaryOf(id, text: 'Teams win here. ' * 25)),
       ];
       final fitted = fitWritingSources(sources, 120);
       expect(fitted.leftOut, greaterThan(0));
@@ -115,7 +115,7 @@ void main() {
         source(
           'a',
           title: 'A very long session title ' * 40,
-          summary: summaryOf('a', text: 'z' * 3000),
+          summary: summaryOf('a', text: 'Data mesh works. ' * 180),
         ),
       ], 60);
       expect(fitted.sessionIds, ['a']);
@@ -123,7 +123,7 @@ void main() {
       expect(fitted.lines.first, startsWith('[S1] SESSION: A very long'));
       // The title is cut before the summary, so summary text still reaches
       // the model (Codex review round 8).
-      expect(fitted.lines.join(' '), contains('zzzz'));
+      expect(fitted.lines.join(' '), contains('Data mesh works.'));
     });
 
     test('P3-03 no session is ever sent as a bare title, however tight '
@@ -191,7 +191,9 @@ void main() {
             createdAt: DateTime.utc(2026, 12, 1),
             materialFingerprint: 'fp-a',
             summary: '',
-            points: [SummaryItem(text: 'word ' * 600, at: Duration.zero)],
+            points: [
+              SummaryItem(text: 'Teams ship weekly. ' * 150, at: Duration.zero),
+            ],
             followUps: const [],
             questions: const [],
           ),
@@ -199,7 +201,35 @@ void main() {
       ], 80);
       expect(fitted.sessionIds, ['a']);
       expect(tokens(fitted.lines), lessThanOrEqualTo(80));
-      expect(fitted.lines.last, startsWith('[S1] POINT: word word'));
+      expect(fitted.lines.last, startsWith('[S1] POINT: Teams ship weekly.'));
+      // Cut between sentences, never inside one (Codex review round 58).
+      expect(fitted.lines.last, endsWith('weekly.'));
+    });
+
+    test('P3-03 summaries are shortened at whole sentences, so a figure or a '
+        'qualification is never cut (Codex review round 58)', () {
+      const claim =
+          'Revenue grew to £100,000 in 2025. It fell back in 2026, but only '
+          'because of one lost client. Smaller teams win.';
+      expect(wholeSentences(claim, 200), claim);
+      expect(wholeSentences(claim, 40), 'Revenue grew to £100,000 in 2025.');
+      expect(wholeSentences(claim, 20), isEmpty);
+      expect(wholeSentences('会議は良かった。次も行く。', 9), '会議は良かった。');
+      final sources = [
+        for (final id in ['a', 'b', 'c', 'd', 'e', 'f'])
+          source(
+            id,
+            summary: summaryOf(id, text: '$claim ${'Detail here. ' * 40}'),
+          ),
+      ];
+      final fitted = fitWritingSources(sources, 400);
+      final summaries = fitted.lines.where((l) => l.contains('SUMMARY: '));
+      expect(summaries, isNotEmpty);
+      for (final line in summaries) {
+        expect(line, isNot(contains('…')), reason: line);
+        expect(line, endsWith('.'), reason: line);
+        expect(line, isNot(contains('£100…')));
+      }
     });
 
     test('P3-03 a session cut down to its title alone is not written from '
@@ -234,7 +264,7 @@ void main() {
     test('P3-03 one session is kept, shortened, while some of its summary '
         'fits', () {
       final fitted = fitWritingSources([
-        source('a', summary: summaryOf('a', text: 'y' * 2000)),
+        source('a', summary: summaryOf('a', text: 'Small teams win. ' * 118)),
       ], 20);
       expect(fitted.sessionIds, ['a']);
       expect(fitted.leftOut, 0);
@@ -654,7 +684,10 @@ void main() {
           context: context,
           sources: [
             for (var i = 0; i < 12; i++)
-              source('s$i', summary: summaryOf('s$i', text: 'x ' * 300)),
+              source(
+                's$i',
+                summary: summaryOf('s$i', text: 'Teams ship. ' * 50),
+              ),
           ],
         );
         final request = engine.requests.single;
@@ -679,7 +712,7 @@ void main() {
         context: const WritingContext(conferenceName: 'Expo'),
         sources: [
           for (var i = 0; i < 6; i++)
-            source('s$i', summary: summaryOf('s$i', text: '字' * 200)),
+            source('s$i', summary: summaryOf('s$i', text: '字字字字。' * 40)),
         ],
       );
       final request = engine.requests.single;
@@ -737,7 +770,7 @@ void main() {
       () async {
         final dense = [
           for (final id in ['a', 'b', 'c', 'd'])
-            source(id, summary: summaryOf(id, text: '会議' * 600)),
+            source(id, summary: summaryOf(id, text: '会議です。' * 240)),
         ];
         final engine = FakeTextGenerationEngine(
           respond: (_) => 'Draft',

@@ -316,6 +316,24 @@ String writingSystemPrompt(WritingKind kind, int words) =>
     '- Start with the writing itself. No greeting, no sign-off, no '
     'placeholders such as [Your Name], no comments about the draft.';
 
+/// Where a sentence ends: a full stop, ! or ? before a space or the end, or
+/// a CJK full stop. "3.5" and "£100,000" hold none.
+final _sentenceEnd = RegExp(r'[.!?](?=\s|$)|[。！？]');
+
+/// The whole sentences of [text] that fit in [max] characters: empty when
+/// even the first is longer. A summary is never cut inside a claim, so a
+/// figure or a qualification cannot be changed by the cut (Codex review
+/// round 58).
+String wholeSentences(String text, int max) {
+  if (text.length <= max) return text;
+  var end = 0;
+  for (final m in _sentenceEnd.allMatches(text)) {
+    if (m.end > max) break;
+    end = m.end;
+  }
+  return text.substring(0, end).trimRight();
+}
+
 /// [context] bounded to about [maxTokens] (Codex review round 25): the
 /// name and role are cut to a sensible length and goals are kept in their
 /// given order (priority goals first) while they fit, so long goals cannot
@@ -411,7 +429,7 @@ String writingPrompt(WritingContext context, List<String> lines) {
   for (final cap in const [400, 200, 100]) {
     if (total() <= budget) break;
     for (final b in blocks) {
-      if (b.summary.length > cap) b.summary = '${b.summary.substring(0, cap)}…';
+      if (b.summary.length > cap) b.summary = wholeSentences(b.summary, cap);
     }
   }
   // A session thinned down to its title alone gives the model nothing to
@@ -481,7 +499,9 @@ String writingPrompt(WritingContext context, List<String> lines) {
     }
     while (total() > budget && b.summary.isNotEmpty) {
       final keep = b.summary.length - (total() - budget) * 4 - 4;
-      b.summary = keep > 20 ? '${b.summary.substring(0, keep)}…' : '';
+      final shorter = keep > 20 ? wholeSentences(b.summary, keep) : '';
+      // Always shorter, so the loop ends.
+      b.summary = shorter.length < b.summary.length ? shorter : '';
     }
     // A points-only session kept one point; if that point alone is too
     // long it is shortened too, never sent over budget (Codex review
@@ -490,8 +510,11 @@ String writingPrompt(WritingContext context, List<String> lines) {
       final item = b.items.last;
       final keep = item.length - (total() - budget) * 4 - 4;
       final label = item.indexOf(': ') + 2;
-      if (b.items.length == 1 && keep > label + 20) {
-        b.replaceLastItem('${item.substring(0, keep)}…');
+      final shorter = b.items.length == 1 && keep > label + 20
+          ? wholeSentences(item, keep)
+          : '';
+      if (shorter.length > label && shorter.length < item.length) {
+        b.replaceLastItem(shorter);
       } else {
         b.removeLastItem();
       }
