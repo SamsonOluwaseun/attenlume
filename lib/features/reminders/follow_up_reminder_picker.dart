@@ -30,7 +30,7 @@ Future<DateTime?> showFollowUpReminderPicker(
   );
 }
 
-class _FollowUpReminderPickerSheet extends StatelessWidget {
+class _FollowUpReminderPickerSheet extends StatefulWidget {
   const _FollowUpReminderPickerSheet({
     required this.nowUtc,
     required this.timezone,
@@ -41,10 +41,24 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
   final String timezone;
   final DateTime? currentReminderUtc;
 
+  @override
+  State<_FollowUpReminderPickerSheet> createState() =>
+      _FollowUpReminderPickerSheetState();
+}
+
+class _FollowUpReminderPickerSheetState
+    extends State<_FollowUpReminderPickerSheet> {
+  String? _errorMessage;
+
   Future<void> _pickCustom(BuildContext context) async {
-    final baseUtc = currentReminderUtc ?? nowUtc.add(const Duration(hours: 1));
-    final localBase = utcToLocalDateTime(baseUtc, timezone: timezone);
-    final today = utcToLocalDateTime(nowUtc, timezone: timezone);
+    if (_errorMessage != null) {
+      setState(() => _errorMessage = null);
+    }
+    final baseUtc =
+        widget.currentReminderUtc ??
+        widget.nowUtc.add(const Duration(hours: 1));
+    final localBase = utcToLocalDateTime(baseUtc, timezone: widget.timezone);
+    final today = utcToLocalDateTime(widget.nowUtc, timezone: widget.timezone);
     final firstDate = DateTime(today.year, today.month, today.day);
     final lastDate = DateTime(today.year + 5, today.month, today.day);
     final initialDate = DateTime(
@@ -82,13 +96,16 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
       day: pickedDate.day,
       hour: pickedTime.hour,
       minute: pickedTime.minute,
-      timezone: timezone,
+      timezone: widget.timezone,
     );
 
-    if (!utc.isAfter(nowUtc.toUtc())) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Choose a time in the future.')),
-      );
+    if (utc == null) {
+      setState(() => _errorMessage = followUpNonexistentLocalTimeMessage);
+      return;
+    }
+
+    if (!utc.isAfter(widget.nowUtc.toUtc())) {
+      setState(() => _errorMessage = 'Choose a time in the future.');
       return;
     }
 
@@ -131,19 +148,32 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
             ),
             const SizedBox(height: TokenSpace.space1),
             Text(
-              'Times are in $timezone.',
+              'Times are in ${widget.timezone}.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: TokenSpace.space2),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorMessage!,
+                  key: const Key('reminder-picker-error'),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: TokenSpace.space3),
             for (final (preset, key) in presets)
               Builder(
                 builder: (context) {
                   final targetUtc = computeFollowUpPresetUtc(
                     preset: preset,
-                    nowUtc: nowUtc,
-                    timezone: timezone,
+                    nowUtc: widget.nowUtc,
+                    timezone: widget.timezone,
                   );
                   return ListTile(
                     key: key,
@@ -153,8 +183,8 @@ class _FollowUpReminderPickerSheet extends StatelessWidget {
                     subtitle: Text(
                       formatFollowUpReminderTime(
                         targetUtc,
-                        nowUtc: nowUtc,
-                        timezone: timezone,
+                        nowUtc: widget.nowUtc,
+                        timezone: widget.timezone,
                       ),
                     ),
                     onTap: () => Navigator.of(context).pop(targetUtc),

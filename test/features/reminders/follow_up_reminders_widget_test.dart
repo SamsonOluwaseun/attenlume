@@ -73,6 +73,13 @@ class _WidgetFakeScheduler implements FollowUpReminderScheduler {
   }
 
   @override
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc) async =>
+      status;
+
+  @override
+  Future<void> cancelTopUp() async {}
+
+  @override
   Future<Set<String>?> pendingActivityIds() async => null;
 
   Future<void> dispose() => _taps.close();
@@ -136,6 +143,15 @@ class _ResumeFakeScheduler implements FollowUpReminderScheduler {
   }
 
   @override
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc) async =>
+      permission == true
+      ? ReminderScheduleStatus.scheduled
+      : ReminderScheduleStatus.permissionDenied;
+
+  @override
+  Future<void> cancelTopUp() async {}
+
+  @override
   Future<Set<String>?> pendingActivityIds() async =>
       Set<String>.of(activeScheduledIds);
 
@@ -160,6 +176,8 @@ class _DelayedTimezoneService extends DeviceTimezoneService {
 
 class _RecordingNotificationsPlugin extends Fake
     implements FlutterLocalNotificationsPlugin {
+  DidReceiveNotificationResponseCallback? onResponse;
+  NotificationAppLaunchDetails? launchDetails;
   final scheduledCalls =
       <
         ({
@@ -179,11 +197,14 @@ class _RecordingNotificationsPlugin extends Fake
     DidReceiveNotificationResponseCallback? onDidReceiveNotificationResponse,
     DidReceiveBackgroundNotificationResponseCallback?
     onDidReceiveBackgroundNotificationResponse,
-  }) async => true;
+  }) async {
+    onResponse = onDidReceiveNotificationResponse;
+    return true;
+  }
 
   @override
   Future<NotificationAppLaunchDetails?>
-  getNotificationAppLaunchDetails() async => null;
+  getNotificationAppLaunchDetails() async => launchDetails;
 
   @override
   Future<void> zonedSchedule({
@@ -310,6 +331,17 @@ class _StartupTapFakeScheduler implements FollowUpReminderScheduler {
   @override
   Future<void> cancel(String activityId) async {
     events.add('cancel:$activityId');
+  }
+
+  @override
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc) async {
+    events.add('scheduleTopUp:${whenUtc.toUtc().toIso8601String()}');
+    return ReminderScheduleStatus.scheduled;
+  }
+
+  @override
+  Future<void> cancelTopUp() async {
+    events.add('cancelTopUp');
   }
 
   @override
@@ -1057,6 +1089,86 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(picked, DateTime.utc(2031, 11, 4, 14, 30));
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 custom reminder picker rejects nonexistent spring-forward time and does not save',
+    (tester) async {
+      // 2027-03-27 00:30 UTC == 2027-03-27 00:30 GMT in Europe/London, so the
+      // default initial time (now + 1h) is 01:30 and March 2027 opens first.
+      final springNow = DateTime.utc(2027, 3, 27, 0, 30);
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Spring forward chat',
+        followUpText: 'Follow up after DST change',
+      );
+      final summary = (await t.activities.getSummary(act.id))!;
+
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            followUpClockProvider.overrideWithValue(() => springNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(scheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: ActivityDetailSheet(
+                summary: summary,
+                timezone: 'Europe/London',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final remindButton = find.byKey(const Key('follow-up-remind-me-button'));
+      await tester.ensureVisible(remindButton);
+      await tester.pumpAndSettle();
+      await tester.tap(remindButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('reminder-preset-custom')));
+      await tester.pumpAndSettle();
+
+      // Pick Sunday 28 March 2027, 01:30 (skipped when clocks spring forward).
+      await tester.tap(find.text('28'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+
+      const expectedMessage =
+          'That time does not exist on that day because the clocks go forward. '
+          'Please choose another time.';
+      expect(find.text(expectedMessage), findsOneWidget);
+      expect(expectedMessage, isNot(contains('\u2014')));
+      // Sheet stays open and nothing is saved or scheduled.
+      expect(find.byKey(const Key('reminder-preset-custom')), findsOneWidget);
+      expect((await t.activities.get(act.id))!.followUpReminderUtc, isNull);
+      expect(scheduler.scheduled, isEmpty);
     },
   );
 
@@ -2148,10 +2260,8 @@ void main() {
       await tester.tap(find.byKey(const Key('reminder-preset-three-days')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.text('Saved. It will be scheduled closer to the time.'),
-        findsOneWidget,
-      );
+      expect(find.text(followUpQueuedReminderMessage), findsOneWidget);
+      expect(followUpQueuedReminderMessage, isNot(contains('\u2014')));
       final stored = (await t.activities.get(target.id))!;
       expect(stored.followUpReminderUtc, DateTime.utc(2026, 11, 7, 9, 0));
       expect(scheduler.scheduled.map((a) => a.id), [earlier.id]);
@@ -2242,10 +2352,8 @@ void main() {
       await tester.tap(find.byKey(const Key('save-activity-appbar-button')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.text('Saved. It will be scheduled closer to the time.'),
-        findsOneWidget,
-      );
+      expect(find.text(followUpQueuedReminderMessage), findsOneWidget);
+      expect(followUpQueuedReminderMessage, isNot(contains('\u2014')));
       final all = await t.activities.listForConference(conf.id);
       final created = all.singleWhere((a) => a.title == 'Queued chat');
       expect(created.followUpReminderUtc, DateTime.utc(2026, 11, 7, 9, 0));
@@ -2596,6 +2704,91 @@ void main() {
 
       expect(find.byType(ConferenceHomeScreen), findsOneWidget);
       expect(find.byKey(const Key('follow-ups-section')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'P3-05 FR-ACT-08 tapping top-up notification opens app without navigating to an activity',
+    (tester) async {
+      final conf = await t.conference();
+      final act = await t.activities.create(
+        conferenceId: conf.id,
+        typeId: builtinTypeId('business_conversation'),
+        title: 'Waiting chat',
+        followUpText: 'Follow up',
+        followUpReminderUtc: DateTime.utc(2026, 11, 5, 9, 0),
+      );
+      final plugin = _RecordingNotificationsPlugin()
+        ..launchDetails = NotificationAppLaunchDetails(
+          true,
+          notificationResponse: NotificationResponse(
+            notificationResponseType:
+                NotificationResponseType.selectedNotification,
+            id: followUpTopUpNotificationId,
+            payload: encodeFollowUpTopUpPayload(),
+          ),
+        );
+      final realScheduler = LocalFollowUpReminderScheduler(
+        plugin: plugin,
+        permissionCheck: ({required requestPermission}) async => true,
+        clock: () => fixedNow,
+      );
+      addTearDown(realScheduler.dispose);
+      final navKey = GlobalKey<NavigatorState>();
+      final observer = _RecordingNavigatorObserver();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appDatabaseProvider.overrideWithValue(t.db),
+            conferenceRepositoryProvider.overrideWithValue(t.conferences),
+            activityRepositoryProvider.overrideWithValue(t.activities),
+            mediaAssetRepositoryProvider.overrideWithValue(t.media),
+            plannedSessionRepositoryProvider.overrideWithValue(
+              t.plannedSessions,
+            ),
+            capturePlatformProvider.overrideWithValue(CapturePlatform.android),
+            mediaFreeBytesProvider.overrideWith((ref) async => null),
+            appNavigatorKeyProvider.overrideWithValue(navKey),
+            crashRecoveryReportProvider.overrideWith(
+              (ref) async => RecoveryReport.empty,
+            ),
+            followUpClockProvider.overrideWithValue(() => fixedNow),
+            followUpTimezoneProvider.overrideWith(
+              (ref) async => 'Europe/London',
+            ),
+            followUpReminderSchedulerProvider.overrideWithValue(realScheduler),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            navigatorKey: navKey,
+            navigatorObservers: [observer],
+            builder: (_, child) =>
+                FollowUpReminderGate(child: child ?? const SizedBox.shrink()),
+            home: const Scaffold(body: Text('Home')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Cold launch ran reconciliation but did not navigate to an activity.
+      expect(
+        plugin.scheduledCalls.map((c) => c.id),
+        contains(followUpNotificationId(act.id)),
+      );
+      expect(observer.pushedPageRoutes, isEmpty);
+
+      // Warm tap on the top-up notification also does not navigate.
+      plugin.onResponse!(
+        NotificationResponse(
+          notificationResponseType:
+              NotificationResponseType.selectedNotification,
+          id: followUpTopUpNotificationId,
+          payload: encodeFollowUpTopUpPayload(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(observer.pushedPageRoutes, isEmpty);
     },
   );
 }

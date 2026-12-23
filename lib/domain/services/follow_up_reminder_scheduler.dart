@@ -15,9 +15,8 @@ enum ReminderScheduleStatus {
   expired,
 
   /// The reminder is saved and eligible, but earlier reminders already fill
-  /// the platform's pending notification limit. It will be scheduled
-  /// automatically closer to the time as earlier reminders finish or are
-  /// removed.
+  /// the platform's pending notification limit. It will be scheduled the next
+  /// time the user opens Attenlume or as earlier reminders are cleared.
   queued,
 
   /// The reminder is saved in the database, but no OS notification was
@@ -68,6 +67,14 @@ abstract interface class FollowUpReminderScheduler {
   /// Cancels any scheduled or shown notification for [activityId].
   Future<void> cancel(String activityId);
 
+  /// Schedules (or replaces) a single generic "top-up" notification at
+  /// [whenUtc] reminding the user to reopen Attenlume so waiting overflow
+  /// reminders can be scheduled. Never requests notification permission.
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc);
+
+  /// Cancels any scheduled or shown overflow top-up notification.
+  Future<void> cancelTopUp();
+
   /// Returns the activity IDs of follow-up reminders currently pending with
   /// the OS, or `null` when the platform cannot list pending notifications.
   ///
@@ -103,6 +110,13 @@ class NoopFollowUpReminderScheduler implements FollowUpReminderScheduler {
 
   @override
   Future<void> cancel(String activityId) async {}
+
+  @override
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc) async =>
+      ReminderScheduleStatus.unsupported;
+
+  @override
+  Future<void> cancelTopUp() async {}
 
   @override
   Future<Set<String>?> pendingActivityIds() async => null;

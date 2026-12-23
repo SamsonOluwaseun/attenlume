@@ -132,6 +132,75 @@ void main() {
         expect(roundTripped, instant, reason: 'timezone=$tzName');
       }
     });
+
+    test('P3-05 FR-ACT-08 localDateTimeToUtc rejects nonexistent spring-forward time and accepts ambiguous autumn time', () {
+      // Europe/London springs forward from 01:00 GMT to 02:00 BST on
+      // Sunday 28 March 2027.
+      expect(
+        localDateTimeToUtc(
+          year: 2027,
+          month: 3,
+          day: 28,
+          hour: 1,
+          minute: 30,
+          timezone: 'Europe/London',
+        ),
+        isNull,
+      );
+      expect(
+        localDateTimeToUtc(
+          year: 2027,
+          month: 3,
+          day: 28,
+          hour: 1,
+          minute: 0,
+          timezone: 'Europe/London',
+        ),
+        isNull,
+      );
+      expect(
+        localDateTimeToUtc(
+          year: 2027,
+          month: 3,
+          day: 28,
+          hour: 0,
+          minute: 59,
+          timezone: 'Europe/London',
+        ),
+        DateTime.utc(2027, 3, 28, 0, 59),
+      );
+      expect(
+        localDateTimeToUtc(
+          year: 2027,
+          month: 3,
+          day: 28,
+          hour: 2,
+          minute: 0,
+          timezone: 'Europe/London',
+        ),
+        DateTime.utc(2027, 3, 28, 1, 0),
+      );
+
+      // Ambiguous autumn fall-back time on Sunday 31 October 2027 stays accepted.
+      final autumnUtc = localDateTimeToUtc(
+        year: 2027,
+        month: 10,
+        day: 31,
+        hour: 1,
+        minute: 30,
+        timezone: 'Europe/London',
+      );
+      expect(autumnUtc, isNotNull);
+      final autumnLocal = utcToLocalDateTime(
+        autumnUtc!,
+        timezone: 'Europe/London',
+      );
+      expect(autumnLocal.year, 2027);
+      expect(autumnLocal.month, 10);
+      expect(autumnLocal.day, 31);
+      expect(autumnLocal.hour, 1);
+      expect(autumnLocal.minute, 30);
+    });
   });
 
   group('P3-05 FR-ACT-08 notification title, id, payload and sorting', () {
@@ -271,6 +340,45 @@ void main() {
         ]);
       },
     );
+
+    test('P3-05 FR-ACT-08 top-up notification id, copy, payload and queued message are private-safe and honest', () {
+      expect(followUpTopUpNotificationId, isNot(1001));
+      expect(followUpTopUpNotificationId, lessThan(100000));
+      expect(
+        followUpTopUpNotificationId,
+        isNot(followUpNotificationId('act-1')),
+      );
+
+      final topUpPayload = encodeFollowUpTopUpPayload();
+      expect(isFollowUpTopUpPayload(topUpPayload), isTrue);
+      expect(decodeFollowUpPayload(topUpPayload), isNull);
+
+      final activityPayload = encodeFollowUpPayload(
+        conferenceId: 'conf-1',
+        activityId: 'act-1',
+      );
+      expect(isFollowUpTopUpPayload(activityPayload), isFalse);
+      expect(isFollowUpTopUpPayload(null), isFalse);
+      expect(isFollowUpTopUpPayload(''), isFalse);
+      expect(isFollowUpTopUpPayload('not json'), isFalse);
+
+      expect(
+        followUpQueuedReminderMessage,
+        contains('next time you open Attenlume'),
+      );
+      expect(
+        followUpQueuedReminderMessage,
+        isNot(contains('closer to the time')),
+      );
+      for (final text in [
+        followUpTopUpNotificationTitle,
+        followUpTopUpNotificationBody,
+        followUpQueuedReminderMessage,
+        followUpNonexistentLocalTimeMessage,
+      ]) {
+        expect(text, isNot(contains('\u2014')));
+      }
+    });
 
     test('P3-05 FR-ACT-08 followUpSavedWithoutAlertMessage explains each reason in plain British English', () {
       final at = DateTime.utc(2026, 11, 4, 10, 0);

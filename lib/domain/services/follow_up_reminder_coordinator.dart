@@ -53,6 +53,7 @@ class FollowUpReminderCoordinator {
 
   Future<void> _pending = Future<void>.value();
   final Map<String, bool?> _knownScheduledIsPrivate = <String, bool?>{};
+  DateTime? _knownScheduledTopUpUtc;
   bool _hasReconciledOnce = false;
 
   Future<T> _synchronized<T>(Future<T> Function() action) {
@@ -141,14 +142,23 @@ class FollowUpReminderCoordinator {
     eligible.sort(_compareReminderOrder);
 
     final cap = maxScheduledReminders;
+    // When there is overflow and at least two slots exist, reserve one slot
+    // for a generic "top-up" notification reminding the user to reopen the
+    // app so waiting reminders can be scheduled (Codex review round 20).
+    final hasInitialOverflow = cap != null && cap >= 2 && eligible.length > cap;
+    final int? windowCapacity = cap == null
+        ? null
+        : hasInitialOverflow
+        ? cap - 1
+        : cap;
     final List<Activity> initialWindow;
     final List<Activity> initialOverflow;
-    if (cap == null || eligible.length <= cap) {
+    if (windowCapacity == null || eligible.length <= windowCapacity) {
       initialWindow = eligible;
       initialOverflow = const <Activity>[];
     } else {
-      initialWindow = eligible.sublist(0, cap);
-      initialOverflow = eligible.sublist(cap);
+      initialWindow = eligible.sublist(0, windowCapacity);
+      initialOverflow = eligible.sublist(windowCapacity);
     }
     final initialWindowIds = <String>{
       for (final item in initialWindow) item.id,
@@ -190,8 +200,29 @@ class FollowUpReminderCoordinator {
       _knownScheduledIsPrivate.remove(id);
     }
 
+    // Cancel any existing top-up before scheduling newly fitting reminders so
+    // the total OS notification count never transiently exceeds the cap.
+    var cancelledTopUp = false;
+    if (!hasInitialOverflow &&
+        (_knownScheduledTopUpUtc != null ||
+            !_hasReconciledOnce ||
+            cancelAllOverflow)) {
+      await scheduler.cancelTopUp();
+      _knownScheduledTopUpUtc = null;
+      cancelledTopUp = true;
+    }
+
     var scheduledCount = 0;
     var filledSlots = 0;
+    DateTime? lastWindowReminderUtc;
+    void recordWindowReminderTime(DateTime reminderUtc) {
+      final utc = reminderUtc.toUtc();
+      if (lastWindowReminderUtc == null ||
+          utc.isAfter(lastWindowReminderUtc!)) {
+        lastWindowReminderUtc = utc;
+      }
+    }
+
     ReminderScheduleStatus? targetStatus;
     var sawPermissionDenied = false;
     var sawUnsupported = false;
@@ -234,6 +265,10 @@ class FollowUpReminderCoordinator {
           !_knownScheduledIsPrivate.containsKey(candidate.id) ||
           _knownScheduledIsPrivate[candidate.id] != candidate.isPrivate;
       if (!needsSchedule) {
+        final candidateReminder = candidate.followUpReminderUtc;
+        if (candidateReminder != null) {
+          recordWindowReminderTime(candidateReminder);
+        }
         filledSlots++;
         return;
       }
@@ -293,6 +328,7 @@ class FollowUpReminderCoordinator {
       }
       if (status == ReminderScheduleStatus.scheduled) {
         _knownScheduledIsPrivate[current.id] = current.isPrivate;
+        recordWindowReminderTime(currentReminder);
         scheduledCount++;
         filledSlots++;
       } else {
@@ -331,14 +367,56 @@ class FollowUpReminderCoordinator {
       await processCandidate(item, isTarget: false);
     }
 
-    if (cap != null &&
+    var nextOverflowIndex = 0;
+    if (windowCapacity != null &&
         !stopNonTargetScheduling &&
         !sawPermissionDenied &&
         !sawUnsupported) {
-      for (final item in initialOverflow) {
-        if (filledSlots >= cap || stopNonTargetScheduling) break;
+      for (; nextOverflowIndex < initialOverflow.length; nextOverflowIndex++) {
+        if (filledSlots >= windowCapacity || stopNonTargetScheduling) break;
+        final item = initialOverflow[nextOverflowIndex];
         await processCandidate(item, isTarget: item.id == targetActivityId);
       }
+    }
+
+    final needsTopUp =
+        cap != null &&
+        cap >= 2 &&
+        !stopNonTargetScheduling &&
+        !sawPermissionDenied &&
+        !sawUnsupported &&
+        lastWindowReminderUtc != null &&
+        nextOverflowIndex < initialOverflow.length;
+
+    if (needsTopUp) {
+      final topUpUtc = lastWindowReminderUtc!;
+      final elapsedPreviousTopUp =
+          _knownScheduledTopUpUtc != null &&
+          !_knownScheduledTopUpUtc!.isAfter(clock().toUtc());
+      final needsTopUpSchedule =
+          forceRescheduleAll ||
+          forceRescheduleWindow ||
+          _knownScheduledTopUpUtc == null ||
+          elapsedPreviousTopUp ||
+          !_knownScheduledTopUpUtc!.isAtSameMomentAs(topUpUtc);
+      if (needsTopUpSchedule) {
+        if (elapsedPreviousTopUp) {
+          await scheduler.cancelTopUp();
+          _knownScheduledTopUpUtc = null;
+        }
+        final topUpStatus = await scheduler.scheduleTopUp(topUpUtc);
+        if (topUpStatus == ReminderScheduleStatus.scheduled) {
+          _knownScheduledTopUpUtc = topUpUtc;
+        } else {
+          _knownScheduledTopUpUtc = null;
+        }
+      }
+    } else if (!cancelledTopUp &&
+        (_knownScheduledTopUpUtc != null ||
+            !_hasReconciledOnce ||
+            cancelAllOverflow)) {
+      await scheduler.cancelTopUp();
+      _knownScheduledTopUpUtc = null;
     }
 
     _hasReconciledOnce = true;

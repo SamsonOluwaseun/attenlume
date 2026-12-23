@@ -33,6 +33,22 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   static const channelName = 'Follow-up reminders';
   static const channelDescription =
       'Reminders to follow up after conference conversations';
+  static const _notificationDetails = NotificationDetails(
+    android: AndroidNotificationDetails(
+      channelId,
+      channelName,
+      channelDescription: channelDescription,
+      importance: Importance.high,
+      priority: Priority.high,
+      visibility: NotificationVisibility.private,
+      icon: '@drawable/ic_tile_record',
+    ),
+    iOS: DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    ),
+  );
 
   final FlutterLocalNotificationsPlugin _plugin;
   final Future<bool> Function({required bool requestPermission})?
@@ -119,6 +135,7 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   }
 
   void _handleResponse(NotificationResponse response) {
+    if (isFollowUpTopUpPayload(response.payload)) return;
     final tap = decodeFollowUpPayload(response.payload);
     if (tap != null && !_disposed && !_taps.isClosed) {
       _taps.add(tap);
@@ -134,7 +151,9 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
     try {
       final details = await _plugin.getNotificationAppLaunchDetails();
       if (details?.didNotificationLaunchApp != true) return null;
-      return decodeFollowUpPayload(details?.notificationResponse?.payload);
+      final payload = details?.notificationResponse?.payload;
+      if (isFollowUpTopUpPayload(payload)) return null;
+      return decodeFollowUpPayload(payload);
     } on MissingPluginException {
       return null;
     } on UnsupportedError {
@@ -296,27 +315,10 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
         return ReminderScheduleStatus.expired;
       }
 
-      const details = NotificationDetails(
-        android: AndroidNotificationDetails(
-          channelId,
-          channelName,
-          channelDescription: channelDescription,
-          importance: Importance.high,
-          priority: Priority.high,
-          visibility: NotificationVisibility.private,
-          icon: '@drawable/ic_tile_record',
-        ),
-        iOS: DarwinNotificationDetails(
-          presentAlert: true,
-          presentBadge: true,
-          presentSound: true,
-        ),
-      );
-
       await _plugin.zonedSchedule(
         id: followUpNotificationId(activity.id),
         scheduledDate: scheduledDate,
-        notificationDetails: details,
+        notificationDetails: _notificationDetails,
         // Play policy: inexact alarms only; no SCHEDULE_EXACT_ALARM /
         // USE_EXACT_ALARM permissions.
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -364,6 +366,79 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
   }
 
   @override
+  Future<ReminderScheduleStatus> scheduleTopUp(DateTime whenUtc) async {
+    await initialize();
+    if (!_initialized) return ReminderScheduleStatus.unsupported;
+
+    try {
+      ensureTimeZonesLoaded();
+      final scheduledDate = tz.TZDateTime.from(whenUtc.toUtc(), tz.UTC);
+      tz.TZDateTime nowUtc() => _clock != null
+          ? tz.TZDateTime.from(_clock().toUtc(), tz.UTC)
+          : tz.TZDateTime.now(tz.UTC);
+
+      if (!scheduledDate.isAfter(nowUtc())) {
+        await _bestEffortCancelTopUp();
+        return ReminderScheduleStatus.expired;
+      }
+
+      final permitted = await _ensurePermission(requestPermission: false);
+      if (!permitted) {
+        await _bestEffortCancelTopUp();
+        return ReminderScheduleStatus.permissionDenied;
+      }
+
+      if (!scheduledDate.isAfter(nowUtc())) {
+        await _bestEffortCancelTopUp();
+        return ReminderScheduleStatus.expired;
+      }
+
+      await _plugin.zonedSchedule(
+        id: followUpTopUpNotificationId,
+        scheduledDate: scheduledDate,
+        notificationDetails: _notificationDetails,
+        // Play policy: inexact alarms only; no SCHEDULE_EXACT_ALARM /
+        // USE_EXACT_ALARM permissions.
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        title: followUpTopUpNotificationTitle,
+        body: followUpTopUpNotificationBody,
+        payload: encodeFollowUpTopUpPayload(),
+      );
+      return ReminderScheduleStatus.scheduled;
+    } on Object {
+      await _bestEffortCancelTopUp();
+      return ReminderScheduleStatus.unsupported;
+    }
+  }
+
+  Future<void> _bestEffortCancelTopUp() async {
+    try {
+      await cancelTopUp();
+    } on Object {
+      // Never let a cleanup cancellation failure escape or mask the result.
+    }
+  }
+
+  @override
+  Future<void> cancelTopUp() async {
+    await initialize();
+    if (!_initialized) return;
+    try {
+      await _plugin.cancel(id: followUpTopUpNotificationId);
+    } on MissingPluginException {
+      // Unsupported in this environment.
+    } on UnsupportedError {
+      // Unsupported in this environment.
+    } on PlatformException {
+      // Keep the app usable even if the OS notification store rejects cancel.
+    } on ArgumentError {
+      // Ignore invalid notification state on desktop.
+    } on Object {
+      // Ignore best-effort cancel errors.
+    }
+  }
+
+  @override
   Future<Set<String>?> pendingActivityIds() async {
     await initialize();
     if (!_initialized) return null;
@@ -371,6 +446,10 @@ class LocalFollowUpReminderScheduler implements FollowUpReminderScheduler {
       final requests = await _plugin.pendingNotificationRequests();
       final ids = <String>{};
       for (final request in requests) {
+        if (request.id == followUpTopUpNotificationId ||
+            isFollowUpTopUpPayload(request.payload)) {
+          continue;
+        }
         final tap = decodeFollowUpPayload(request.payload);
         if (tap == null) continue;
         if (request.id != followUpNotificationId(tap.activityId)) continue;

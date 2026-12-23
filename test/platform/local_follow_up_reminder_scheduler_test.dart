@@ -58,6 +58,8 @@ class _FakeNotificationsPlugin extends Fake
   Object? throwOnPendingRequests;
   List<PendingNotificationRequest> pendingRequests = const [];
   AndroidFlutterLocalNotificationsPlugin? androidPlugin;
+  DidReceiveNotificationResponseCallback? onResponse;
+  NotificationAppLaunchDetails? launchDetails;
   final scheduledCalls =
       <
         ({
@@ -91,8 +93,13 @@ class _FakeNotificationsPlugin extends Fake
     onDidReceiveBackgroundNotificationResponse,
   }) async {
     initialized = true;
+    onResponse = onDidReceiveNotificationResponse;
     return true;
   }
+
+  @override
+  Future<NotificationAppLaunchDetails?>
+  getNotificationAppLaunchDetails() async => launchDetails;
 
   @override
   Future<void> zonedSchedule({
@@ -883,5 +890,135 @@ void main() {
       await const NoopFollowUpReminderScheduler().pendingActivityIds(),
       isNull,
     );
+  });
+
+  test('P3-05 FR-ACT-08 scheduleTopUp schedules generic private-safe top-up '
+      'with fixed id and cancelTopUp cancels it', () async {
+    final plugin = _FakeNotificationsPlugin();
+    final now = DateTime.utc(2026, 11, 4, 10, 0);
+    var permitted = true;
+    final requestFlags = <bool>[];
+    final scheduler = LocalFollowUpReminderScheduler(
+      plugin: plugin,
+      permissionCheck: ({required requestPermission}) async {
+        requestFlags.add(requestPermission);
+        return permitted;
+      },
+      clock: () => now,
+    );
+    addTearDown(scheduler.dispose);
+
+    final when = DateTime.utc(2026, 11, 6, 9, 0);
+    final status = await scheduler.scheduleTopUp(when);
+    expect(status, ReminderScheduleStatus.scheduled);
+    expect(requestFlags, [false]);
+    expect(plugin.scheduledCalls, hasLength(1));
+    final call = plugin.scheduledCalls.single;
+    expect(call.id, followUpTopUpNotificationId);
+    expect(call.title, followUpTopUpNotificationTitle);
+    expect(call.body, followUpTopUpNotificationBody);
+    expect(call.payload, encodeFollowUpTopUpPayload());
+    expect(call.scheduledDate.isUtc, isTrue);
+    expect(call.scheduledDate.isAtSameMomentAs(when), isTrue);
+    expect(call.androidScheduleMode, AndroidScheduleMode.inexactAllowWhileIdle);
+    expect(
+      call.notificationDetails.android?.visibility,
+      NotificationVisibility.private,
+    );
+
+    // Denied permission cancels any stale top-up without prompting.
+    permitted = false;
+    expect(
+      await scheduler.scheduleTopUp(when),
+      ReminderScheduleStatus.permissionDenied,
+    );
+    expect(requestFlags, [false, false]);
+    expect(plugin.cancelledIds, [followUpTopUpNotificationId]);
+
+    // Expired time cancels any stale top-up.
+    permitted = true;
+    expect(
+      await scheduler.scheduleTopUp(DateTime.utc(2026, 11, 4, 9, 0)),
+      ReminderScheduleStatus.expired,
+    );
+    expect(plugin.cancelledIds, [
+      followUpTopUpNotificationId,
+      followUpTopUpNotificationId,
+    ]);
+
+    // Explicit cancelTopUp cancels the fixed ID.
+    await scheduler.cancelTopUp();
+    expect(plugin.cancelledIds, hasLength(3));
+    expect(plugin.cancelledIds.last, followUpTopUpNotificationId);
+
+    // Noop returns unsupported and completes cleanly.
+    expect(
+      await const NoopFollowUpReminderScheduler().scheduleTopUp(when),
+      ReminderScheduleStatus.unsupported,
+    );
+    await const NoopFollowUpReminderScheduler().cancelTopUp();
+  });
+
+  test('P3-05 FR-ACT-08 tapping top-up notification does not emit activity '
+      'tap and pendingActivityIds ignores it', () async {
+    final plugin = _FakeNotificationsPlugin()
+      ..launchDetails = NotificationAppLaunchDetails(
+        true,
+        notificationResponse: NotificationResponse(
+          notificationResponseType:
+              NotificationResponseType.selectedNotification,
+          id: followUpTopUpNotificationId,
+          payload: encodeFollowUpTopUpPayload(),
+        ),
+      )
+      ..pendingRequests = [
+        PendingNotificationRequest(
+          followUpNotificationId('act-1'),
+          'Follow up: Sam',
+          'Send brochure',
+          encodeFollowUpPayload(conferenceId: 'conf-1', activityId: 'act-1'),
+        ),
+        PendingNotificationRequest(
+          followUpTopUpNotificationId,
+          followUpTopUpNotificationTitle,
+          followUpTopUpNotificationBody,
+          encodeFollowUpTopUpPayload(),
+        ),
+      ];
+    final scheduler = LocalFollowUpReminderScheduler(plugin: plugin);
+    addTearDown(scheduler.dispose);
+
+    final received = <FollowUpNotificationTap>[];
+    final sub = scheduler.taps.listen(received.add);
+    addTearDown(sub.cancel);
+
+    expect(await scheduler.takeInitialTap(), isNull);
+    expect(await scheduler.pendingActivityIds(), {'act-1'});
+
+    plugin.onResponse!(
+      NotificationResponse(
+        notificationResponseType: NotificationResponseType.selectedNotification,
+        id: followUpTopUpNotificationId,
+        payload: encodeFollowUpTopUpPayload(),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(received, isEmpty);
+
+    // Normal activity tap still emits.
+    plugin.onResponse!(
+      NotificationResponse(
+        notificationResponseType: NotificationResponseType.selectedNotification,
+        id: followUpNotificationId('act-1'),
+        payload: encodeFollowUpPayload(
+          conferenceId: 'conf-1',
+          activityId: 'act-1',
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(received, const [
+      FollowUpNotificationTap(conferenceId: 'conf-1', activityId: 'act-1'),
+    ]);
   });
 }

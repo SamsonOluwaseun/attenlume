@@ -87,7 +87,11 @@ DateTime computeFollowUpPresetUtc({
 }
 
 /// Converts a local wall-clock date/time in [timezone] to UTC.
-DateTime localDateTimeToUtc({
+///
+/// Returns `null` when the wall-clock time does not exist because clocks spring
+/// forward (for example `01:30` in `Europe/London` on 28 March 2027). Ambiguous
+/// autumn fall-back times (which occur twice) remain accepted.
+DateTime? localDateTimeToUtc({
   required int year,
   required int month,
   required int day,
@@ -96,8 +100,23 @@ DateTime localDateTimeToUtc({
   required String timezone,
 }) {
   final location = _resolveLocation(timezone);
-  return tz.TZDateTime(location, year, month, day, hour, minute).toUtc();
+  final utc = tz.TZDateTime(location, year, month, day, hour, minute).toUtc();
+  final roundTripped = tz.TZDateTime.from(utc, location);
+  if (roundTripped.year != year ||
+      roundTripped.month != month ||
+      roundTripped.day != day ||
+      roundTripped.hour != hour ||
+      roundTripped.minute != minute) {
+    return null;
+  }
+  return utc;
 }
+
+/// Plain British English message shown when the user picks a wall-clock time
+/// skipped by a spring-forward daylight saving transition.
+const followUpNonexistentLocalTimeMessage =
+    'That time does not exist on that day because the clocks go forward. '
+    'Please choose another time.';
 
 /// Converts a UTC instant to wall-clock date/time in [timezone], using the
 /// same IANA lookup and UTC fallback as [localDateTimeToUtc].
@@ -116,6 +135,39 @@ int followUpNotificationId(String activityId) {
     hash = (hash * 0x01000193) & 0xFFFFFFFF;
   }
   return 100000 + (hash & 0x3FFFFFFF);
+}
+
+/// Fixed notification ID for the single "top-up" notification scheduled when
+/// future reminders exceed the platform cap. Strictly below the 100000+ range
+/// of [followUpNotificationId] and well clear of
+/// `RecordingForegroundService.NOTIFICATION_ID` (1001).
+const int followUpTopUpNotificationId = 99999;
+
+/// Generic, private-safe title for the overflow top-up notification.
+const followUpTopUpNotificationTitle = 'Attenlume';
+
+/// Generic, private-safe body for the overflow top-up notification.
+const followUpTopUpNotificationBody =
+    'You have more follow-up reminders waiting. Open Attenlume so they can be '
+    'scheduled.';
+
+const _followUpTopUpPayloadType = 'follow_up_top_up';
+
+/// Encodes the payload for the overflow top-up notification. Tapping it opens
+/// the app without navigating to a specific activity.
+String encodeFollowUpTopUpPayload() =>
+    jsonEncode({'type': _followUpTopUpPayloadType});
+
+/// True when [payload] belongs to the overflow top-up notification.
+bool isFollowUpTopUpPayload(String? payload) {
+  if (payload == null || payload.isEmpty) return false;
+  try {
+    final decoded = jsonDecode(payload);
+    return decoded is Map<String, dynamic> &&
+        decoded['type'] == _followUpTopUpPayloadType;
+  } on FormatException {
+    return false;
+  }
 }
 
 /// Generic notification title used for private activities so sensitive
@@ -173,10 +225,11 @@ String followUpSavedWithoutAlertMessage({
 }
 
 /// Plain British English message shown when a reminder is saved outside the
-/// platform's pending notification cap and will be scheduled closer to the
-/// time.
+/// platform's pending notification cap and will be scheduled when Attenlume
+/// is reopened.
 const followUpQueuedReminderMessage =
-    'Saved. It will be scheduled closer to the time.';
+    'Saved. This phone can only hold a limited number of reminders at once, '
+    'so this one will be scheduled the next time you open Attenlume.';
 
 /// Classifies [activity] into due/overdue, upcoming, or no reminder.
 FollowUpBucket followUpBucketFor(Activity activity, DateTime nowUtc) {
