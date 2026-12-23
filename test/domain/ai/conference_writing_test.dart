@@ -226,6 +226,40 @@ void main() {
       expect(fitted.lines.any((l) => l.contains('SUMMARY')), isFalse);
     });
 
+    test('P3-03 a sentence that fits exactly is kept, not over-trimmed '
+        '(Codex review round 64)', () {
+      const first =
+          'Teams that publish data products with clear owners saw adoption '
+          'rise in the year.';
+      expect(first.length, 81);
+      final fitted = fitWritingSources([
+        source(
+          'a',
+          title: 'A',
+          summary: summaryOf('a', text: '$first Go.', points: 0, followUps: 0),
+        ),
+      ], 30);
+      expect(fitted.sessionIds, ['a']);
+      expect(fitted.lines, contains('[S1] SUMMARY: $first'));
+      // The point fallback is measured the same way.
+      final point = fitWritingSources([
+        source(
+          'b',
+          title: 'A',
+          summary: SessionSummary(
+            activityId: 'b',
+            modelId: 'gemma',
+            createdAt: DateTime.utc(2026, 12, 1),
+            materialFingerprint: 'fp-b',
+            summary: '',
+            points: [SummaryItem(text: '$first Go.', at: Duration.zero)],
+          ),
+        ),
+      ], 30);
+      expect(point.sessionIds, ['b']);
+      expect(point.lines.last, '[S1] POINT: $first');
+    });
+
     test('P3-03 when every session is too big, another is tried if the '
         'first cannot be cut to fit (Codex review round 63)', () {
       const long =

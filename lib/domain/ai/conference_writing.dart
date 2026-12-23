@@ -340,8 +340,16 @@ final _abbreviation = RegExp(
 String wholeSentences(String text, int max) {
   if (text.length <= max) return text;
   var end = 0;
+  for (final e in _sentenceEnds(text)) {
+    if (e > max) break;
+    end = e;
+  }
+  return text.substring(0, end).trimRight();
+}
+
+/// Where each sentence of [text] ends, in order (see [wholeSentences]).
+Iterable<int> _sentenceEnds(String text) sync* {
   for (final m in _sentenceEnd.allMatches(text)) {
-    if (m.end > max) break;
     final mark = text[m.start];
     if (mark == '.' || mark == '!' || mark == '?') {
       final rest = text.substring(m.end);
@@ -350,9 +358,26 @@ String wholeSentences(String text, int max) {
         continue;
       }
     }
-    end = m.end;
+    yield m.end;
   }
-  return text.substring(0, end).trimRight();
+}
+
+/// The longest whole-sentence start of [text] that [fits] accepts, or
+/// null when none does. Each candidate is measured, not estimated, so a
+/// sentence that fits is never dropped (Codex review round 64).
+String? _longestFitting(
+  String text,
+  bool Function(String candidate) fits, {
+  int minLength = 0,
+}) {
+  String? best;
+  for (final end in _sentenceEnds(text)) {
+    if (end <= minLength) continue;
+    final candidate = text.substring(0, end).trimRight();
+    if (!fits(candidate)) break;
+    best = candidate;
+  }
+  return best;
 }
 
 /// [context] bounded to about [maxTokens] (Codex review round 25): the
@@ -527,11 +552,14 @@ String writingPrompt(WritingContext context, List<String> lines) {
     while (total() > budget && b.header.length > 24) {
       b.header = '${b.header.substring(0, b.header.length * 2 ~/ 3)}…';
     }
-    while (total() > budget && b.summary.isNotEmpty) {
-      final keep = b.summary.length - (total() - budget) * 4 - 4;
-      final shorter = keep > 20 ? wholeSentences(b.summary, keep) : '';
-      // Always shorter, so the loop ends.
-      b.summary = shorter.length < b.summary.length ? shorter : '';
+    if (total() > budget && b.summary.isNotEmpty) {
+      final full = b.summary;
+      b.summary =
+          _longestFitting(full, (candidate) {
+            b.summary = candidate;
+            return total() <= budget;
+          }) ??
+          '';
     }
     // No whole sentence of the summary fits and its points went first:
     // the first point comes back, to be shortened below if need be, so
@@ -542,17 +570,19 @@ String writingPrompt(WritingContext context, List<String> lines) {
     // A points-only session kept one point; if that point alone is too
     // long it is shortened too, never sent over budget (Codex review
     // round 21).
-    while (total() > budget && b.items.isNotEmpty) {
-      final item = b.items.last;
-      final keep = item.length - (total() - budget) * 4 - 4;
-      final label = item.indexOf(': ') + 2;
-      final shorter = b.items.length == 1 && keep > label + 20
-          ? wholeSentences(item, keep)
-          : '';
-      if (shorter.length > label && shorter.length < item.length) {
-        b.replaceLastItem(shorter);
-      } else {
+    while (total() > budget && b.items.length > 1) {
+      b.removeLastItem();
+    }
+    if (total() > budget && b.items.isNotEmpty) {
+      final full = b.items.single;
+      final best = _longestFitting(full, (candidate) {
+        b.replaceLastItem(candidate);
+        return total() <= budget;
+      }, minLength: full.indexOf(': ') + 2);
+      if (best == null) {
         b.removeLastItem();
+      } else {
+        b.replaceLastItem(best);
       }
     }
     return !empty(b);
