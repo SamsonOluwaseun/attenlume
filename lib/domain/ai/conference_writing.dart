@@ -604,7 +604,11 @@ const _reviseDraft =
 final _closings = [
   RegExp(
     r'^\s*(let me know|feel free to let me know|just let me know) if '
-    r"(you('d| would) like any (changes|edits|adjustments|tweaks|revisions)\b"
+    // Round 50: only the whole offer, so "... any changes to the proposed
+    // roadmap before Friday." stays as a call to action.
+    r"(you('d| would) like any (changes|edits|adjustments|tweaks|revisions)"
+    r'( (to|in) (it|this|that|the (draft|post|briefing|outline|blog|article|'
+    r'text|wording|tone|piece|version)))?[.!?]*\s*$'
     r"|you('d| would) like me to "
     '$_reviseDraft'
     r'|you want me to '
@@ -623,7 +627,10 @@ final _closings = [
   // No "Shall I / Should I ..." pattern: posts are written in the first
   // person, so such a question is as likely the writing as an offer.
   RegExp(
-    r'^\s*feel free to (adjust|edit|change|tweak|modify)\b.*\b(the|this) (draft|post|briefing|outline|blog|article|tone|wording|text)\b',
+    r'^\s*feel free to (adjust|edit|change|tweak|modify) (the|this) '
+    r'(draft|post|briefing|outline|blog|article|tone|wording|text)'
+    r'( (as (needed|you see fit|you like)|to suit (you|your (audience|'
+    r'style|voice))))?[.!]*\s*$',
     caseSensitive: false,
   ),
   RegExp(r'^\s*i hope this (helps|works)[.!]*\s*$', caseSensitive: false),
