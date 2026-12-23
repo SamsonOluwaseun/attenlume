@@ -434,6 +434,11 @@ void main() {
             'accessible for your team?',
         'Smaller teams win.\n\nLet me know if you would like me to make '
             'this simpler for new starters to follow.',
+        // Round 49: an offer to readers that starts like a revision offer.
+        'Smaller teams win.\n\nWould you like me to tailor this training '
+            'for your team?',
+        'Smaller teams win.\n\nLet me know if you want me to polish the '
+            'post-event survey with your input.',
       ]) {
         expect(cleanWritingAnswer(kept), kept);
       }
@@ -445,6 +450,9 @@ void main() {
         'Would you like me to tailor it for a technical audience?',
         'Would you like me to make it more formal?',
         'Would you like me to make this a bit shorter?',
+        'Would you like me to refine it further?',
+        'Let me know if you would like me to adjust the tone for a '
+            'senior audience.',
         'Let me know if you would like me to make it more concise.',
         'Feel free to tweak the wording.',
       ]) {

@@ -576,12 +576,21 @@ final _opening = RegExp(
 /// retention?" names no draft (round 19); "make" and "change" count only
 /// with a style word or a draft noun, so "make this a priority" stays
 /// (round 20).
+///
+/// Round 49: each offer must end the line, after at most "further" or an
+/// audience, so "tailor this training for your team?" stays as writing.
+const _reviseEnd =
+    r'( (further|more|a bit|a little|slightly))?'
+    r'( for (a|an|the|your) ([\w-]+ ){0,3}(audience|readers|readership))?'
+    r'[.!?]*\s*$';
 const _reviseDraft =
     r'((refine|revise|shorten|lengthen|rewrite|reword|tweak|tailor|polish) '
-    r'(it|this|that)\b'
+    r'(it|this|that)'
+    '$_reviseEnd'
     r'|(refine|revise|adjust|shorten|lengthen|expand|rewrite|reword|change|'
     r'edit|tweak|tailor|polish) the (draft|post|briefing|outline|blog|'
-    r'article|text|wording|tone|piece|version)\b'
+    r'article|text|wording|tone|piece|version)'
+    '$_reviseEnd'
     // Round 47: only a whole style change, ending the line, so "make it
     // more accessible for your team?" stays as a question to readers.
     r'|make (it|this|that) ((a (bit|little) )?(shorter|longer|punchier|'
