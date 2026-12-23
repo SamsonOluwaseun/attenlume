@@ -15,11 +15,12 @@ SessionSummary summaryOf(
   int followUps = 1,
   DateTime? at,
   bool? hasPrivateNotes = false,
+  String? fingerprint,
 }) => SessionSummary(
   activityId: id,
   modelId: 'gemma',
   createdAt: at ?? DateTime.utc(2026, 12, 1),
-  materialFingerprint: 'fp-$id',
+  materialFingerprint: fingerprint ?? 'fp-$id',
   summary: text,
   points: [
     for (var i = 0; i < points; i++)

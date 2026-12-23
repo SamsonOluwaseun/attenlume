@@ -7,13 +7,19 @@ import 'package:attenlume/data/ai/writing_store.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
 import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/data/repositories/conference_repository.dart';
+import 'package:attenlume/data/repositories/cut_range_repository.dart';
+import 'package:attenlume/data/repositories/media_asset_repository.dart';
 import 'package:attenlume/data/repositories/repository_providers.dart';
 import 'package:attenlume/domain/ai/conference_writing.dart';
+import 'package:attenlume/domain/ai/session_summary.dart';
 import 'package:attenlume/domain/ai/text_generation_engine.dart';
+import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/enums.dart';
+import 'package:attenlume/domain/services/session_material_source.dart';
 import 'package:attenlume/features/summaries/summary_providers.dart';
 import 'package:attenlume/features/writing/conference_writing_screen.dart';
 import 'package:attenlume/features/writing/writing_providers.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -150,6 +156,21 @@ void main() {
     }
     if (loadMaterial == null) await tester.pumpAndSettle();
   }
+
+  /// A summary of [a] that matches the session now.
+  Future<SessionSummary> freshSummary(
+    Activity a, {
+    bool? hasPrivateNotes = false,
+  }) async => summaryOf(
+    a.id,
+    hasPrivateNotes: hasPrivateNotes,
+    fingerprint: (await currentSessionMaterial(
+      a,
+      media: MediaAssetRepository(db),
+      cuts: CutRangeRepository(db),
+      transcripts: (_) async => const [],
+    )).fingerprint,
+  );
 
   WritingDraft saved(WritingKind kind, String text) => WritingDraft(
     conferenceId: conferenceId,
@@ -352,6 +373,76 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('writing-private')), findsOneWidget);
     expect(find.text('Blog'), findsNothing);
+  });
+
+  testWidgets('P3-03 a draft that used a session changed since says so '
+      '(Codex review round 33)', (tester) async {
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Brief');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: WritingMaterial(
+        context: const WritingContext(conferenceName: 'Samlytics'),
+        sources: [source('s0')],
+        withoutSummary: 0,
+        privateLeftOut: 0,
+        listedPublicIds: const {'s0', 's1'},
+        listedOrder: const ['s0', 's1'],
+        outOfDateIds: const {'s1'},
+      ),
+    );
+    expect(find.byKey(const Key('writing-out-of-date')), findsOneWidget);
+    expect(
+      find.textContaining(
+        '1 summary is out of date because the session '
+        'changed',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  test('P3-03 material: a summary made before the session changed is not '
+      'used by any kind (Codex review round 33)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final kept = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final changed = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(await freshSummary(kept));
+    await summaries.save(await freshSummary(changed));
+    await activities.update(
+      changed.id,
+      const ActivitiesCompanion(notesMd: Value('Added after the summary.')),
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        conferenceRepositoryProvider.overrideWithValue(conferences),
+        activityRepositoryProvider.overrideWithValue(activities),
+        summaryStoreProvider.overrideWithValue(() async => summaries),
+        mediaAssetRepositoryProvider.overrideWithValue(
+          MediaAssetRepository(db),
+        ),
+        cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
+        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+      ],
+    );
+    addTearDown(container.dispose);
+    final m = (await container.read(writingMaterialProvider)(conferenceId))!;
+    expect(m.outOfDateIds, {changed.id});
+    for (final kind in WritingKind.values) {
+      expect(m.sourcesFor(kind).map((s) => s.activityId), [kept.id]);
+    }
   });
 
   testWidgets('P3-03 with summaries that cannot be used for a kind, it does '
@@ -1083,14 +1174,19 @@ void main() {
     final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
     addTearDown(() => temp.delete(recursive: true));
     final summaries = SummaryStore(temp);
-    await summaries.save(summaryOf(open.id));
-    await summaries.save(summaryOf(private.id));
+    await summaries.save(await freshSummary(open));
+    await summaries.save(await freshSummary(private));
 
     final container = ProviderContainer(
       overrides: [
         conferenceRepositoryProvider.overrideWithValue(conferences),
         activityRepositoryProvider.overrideWithValue(activities),
         summaryStoreProvider.overrideWithValue(() async => summaries),
+        mediaAssetRepositoryProvider.overrideWithValue(
+          MediaAssetRepository(db),
+        ),
+        cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
+        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
       ],
     );
     addTearDown(container.dispose);
@@ -1142,15 +1238,20 @@ void main() {
     final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
     addTearDown(() => temp.delete(recursive: true));
     final summaries = SummaryStore(temp);
-    await summaries.save(summaryOf(clean.id));
-    await summaries.save(summaryOf(thoughts.id, hasPrivateNotes: true));
-    await summaries.save(summaryOf(old.id, hasPrivateNotes: null));
+    await summaries.save(await freshSummary(clean));
+    await summaries.save(await freshSummary(thoughts, hasPrivateNotes: true));
+    await summaries.save(await freshSummary(old, hasPrivateNotes: null));
 
     final container = ProviderContainer(
       overrides: [
         conferenceRepositoryProvider.overrideWithValue(conferences),
         activityRepositoryProvider.overrideWithValue(activities),
         summaryStoreProvider.overrideWithValue(() async => summaries),
+        mediaAssetRepositoryProvider.overrideWithValue(
+          MediaAssetRepository(db),
+        ),
+        cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
+        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
       ],
     );
     addTearDown(container.dispose);

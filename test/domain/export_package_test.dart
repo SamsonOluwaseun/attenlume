@@ -8,12 +8,14 @@ import 'package:attenlume/data/ai/writing_store.dart';
 import 'package:attenlume/data/filesystem/export_writer.dart';
 import 'package:attenlume/data/filesystem/folder_export.dart';
 import 'package:attenlume/data/filesystem/media_paths.dart';
+import 'package:attenlume/data/transcription/transcript_store.dart';
 import 'package:attenlume/domain/ai/conference_writing.dart';
 import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/export_package.dart';
 import 'package:attenlume/domain/services/export_service.dart';
 import 'package:attenlume/domain/services/private_notes.dart';
+import 'package:attenlume/domain/services/session_material_source.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -662,9 +664,11 @@ void main() {
 
   group('P3-03 writing drafts in exports (owner decision)', () {
     late SummaryStore summaries;
+    late TranscriptStore transcripts;
 
     setUp(() {
       summaries = SummaryStore(Directory(p.join(temp.path, 'summaries')));
+      transcripts = TranscriptStore(Directory(p.join(temp.path, 'appdata')));
       service = ExportService(
         conferences: t.conferences,
         activities: t.activities,
@@ -679,8 +683,33 @@ void main() {
         clock: t.clock.call,
         writingStore: () async => WritingStore(mediaRoot),
         summaryStore: () async => summaries,
+        transcriptStore: () async => transcripts,
       );
     });
+
+    /// Saves a summary of session [id] that matches the session now, made
+    /// at [at] (before the drafts by default).
+    Future<void> fresh(
+      String id, {
+      bool hasPrivateNotes = false,
+      DateTime? at,
+    }) async {
+      final activity = (await t.activities.get(id))!;
+      final material = await currentSessionMaterial(
+        activity,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          id,
+          at: at ?? DateTime.utc(2026, 11, 5, 12),
+          fingerprint: material.fingerprint,
+          hasPrivateNotes: hasPrivateNotes,
+        ),
+      );
+    }
 
     Future<void> save(
       String conferenceId,
@@ -689,20 +718,29 @@ void main() {
       List<String> sessionIds, {
       bool edited = false,
       List<String>? privateSessionIds = const [],
-    }) => WritingStore(mediaRoot).save(
-      WritingDraft(
-        conferenceId: conferenceId,
-        kind: kind,
-        modelId: 'gemma-4-e2b',
-        createdAt: DateTime.utc(2026, 11, 5, 18),
-        text: text,
-        sourcesFingerprint: 'fp',
-        sessionIds: sessionIds,
-        sessionsLeftOut: 1,
-        edited: edited,
-        privateSessionIds: privateSessionIds,
-      ),
-    );
+    }) async {
+      // Each real session gets a current summary unless the test made one.
+      for (final id in sessionIds) {
+        if (await t.activities.get(id) != null &&
+            await summaries.load(id) == null) {
+          await fresh(id);
+        }
+      }
+      await WritingStore(mediaRoot).save(
+        WritingDraft(
+          conferenceId: conferenceId,
+          kind: kind,
+          modelId: 'gemma-4-e2b',
+          createdAt: DateTime.utc(2026, 11, 5, 18),
+          text: text,
+          sourcesFingerprint: 'fp',
+          sessionIds: sessionIds,
+          sessionsLeftOut: 1,
+          edited: edited,
+          privateSessionIds: privateSessionIds,
+        ),
+      );
+    }
 
     test('P3-03 a draft from public sessions is exported with its label, '
         'and listed in the README and manifest', () async {
@@ -815,7 +853,7 @@ void main() {
               .where((k) => k.startsWith('writing/')),
           ['writing/briefing.md', 'writing/linkedin.md'],
         );
-        await summaries.save(summaryOf(keynote.id, hasPrivateNotes: true));
+        await fresh(keynote.id, hasPrivateNotes: true);
         expect(
           generatedTexts(await export(id)).keys
               .where((k) => k.startsWith('writing/')),
@@ -828,6 +866,27 @@ void main() {
         );
       },
     );
+
+    test('P3-03 a draft is left out once speech or a bookmark in its session '
+        'is cut, even after the summary is made again (Codex review round '
+        '33)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      List<String> written(ExportOutcome out) =>
+          generatedTexts(out).keys
+              .where((k) => k.startsWith('writing/'))
+              .toList();
+      expect(written(await export(id)), ['writing/linkedin.md']);
+
+      // The bookmark at 5 seconds is cut: the summary no longer matches.
+      await t.cuts.add(keynote.id, startOffsetMs: 0, endOffsetMs: 10000);
+      expect(written(await export(id)), isEmpty);
+
+      // A new summary of the cut session is newer than the draft, so the
+      // draft was not written from it.
+      await fresh(keynote.id, at: DateTime.utc(2026, 11, 6));
+      expect(written(await export(id)), isEmpty);
+    });
 
     test('P3-03 a draft saved before private material was recorded counts '
         'as private (Codex review round 29)', () async {

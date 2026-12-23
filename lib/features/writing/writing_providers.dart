@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/ai/writing_store.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/ai/conference_writing.dart';
+import '../../domain/ai/session_material.dart';
 import '../../domain/models/enums.dart';
+import '../../domain/services/session_material_source.dart';
 import '../capture/recording_providers.dart';
 import '../summaries/summary_providers.dart';
 
@@ -27,6 +29,7 @@ class WritingMaterial {
     this.listedOrder,
     this.privateNoteIds = const {},
     this.unreadableIds = const {},
+    this.outOfDateIds = const {},
   });
 
   final WritingContext context;
@@ -68,6 +71,12 @@ class WritingMaterial {
   /// privacy cannot be checked: drafts using them are treated as private,
   /// as in exports (Codex review round 32).
   final Set<String> unreadableIds;
+
+  /// Sessions whose saved summary no longer matches the session (speech
+  /// cut, notes, bookmarks or the transcript changed since), or could not
+  /// be checked. No kind uses them: an old summary could repeat speech the
+  /// user has since cut (Codex review round 33).
+  final Set<String> outOfDateIds;
 
   /// Sessions that exist now and are not private, with or without a summary
   /// (defaults to the sources). A draft is shown only when every session it
@@ -154,6 +163,10 @@ final writingMaterialProvider =
         final privateSources = <WritingSource>[];
         final privateNoteIds = <String>{};
         final unreadableIds = <String>{};
+        final outOfDateIds = <String>{};
+        final media = ref.read(mediaAssetRepositoryProvider);
+        final cuts = ref.read(cutRangeRepositoryProvider);
+        final transcripts = ref.read(summaryTranscriptsProvider);
         var without = 0;
         var privateWithout = 0;
         var private = 0;
@@ -174,6 +187,16 @@ final writingMaterialProvider =
               } else {
                 without++;
               }
+            } else if (!await _isCurrent(
+              summary.materialFingerprint,
+              () => currentSessionMaterial(
+                a,
+                media: media,
+                cuts: cuts,
+                transcripts: transcripts,
+              ),
+            )) {
+              outOfDateIds.add(a.id);
             } else {
               // A summary of a public session may still repeat its private
               // thoughts or reflections; one saved before that was
@@ -218,6 +241,20 @@ final writingMaterialProvider =
           listedOrder: [for (final a in activities) a.id],
           privateNoteIds: privateNoteIds,
           unreadableIds: unreadableIds,
+          outOfDateIds: outOfDateIds,
         );
       },
     );
+
+/// Whether a summary made from material with [fingerprint] still matches
+/// the session; false when the material cannot be read.
+Future<bool> _isCurrent(
+  String fingerprint,
+  Future<SessionMaterial> Function() material,
+) async {
+  try {
+    return (await material()).fingerprint == fingerprint;
+  } on Object {
+    return false;
+  }
+}

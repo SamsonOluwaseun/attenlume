@@ -36,6 +36,7 @@ import 'export_transcript.dart';
 import 'permanent_trim_service.dart';
 import 'private_notes.dart';
 import 'review_timeline.dart';
+import 'session_material_source.dart';
 
 /// Which activities an export covers (FR-EXP-01).
 sealed class ExportSelection {
@@ -833,6 +834,8 @@ class ExportService {
                   if (a.isPrivate) a.id,
               },
               includePrivate: request.includePrivate,
+              activities: {for (final a in all) a.id: a},
+              transcripts: store,
             )
           : const [],
     );
@@ -1042,6 +1045,8 @@ class ExportService {
     required Set<String> chosen,
     required Set<String> privateIds,
     required bool includePrivate,
+    required Map<String, Activity> activities,
+    required TranscriptStore? transcripts,
   }) async {
     final WritingStore store;
     try {
@@ -1059,6 +1064,34 @@ class ExportService {
     // private notes; one that cannot be read counts as private, as does
     // every session when summaries cannot be checked (Codex review round
     // 31, matching the writing screen).
+    // A draft is exported only when every session it used has a summary
+    // that matches the session now and is no newer than the draft, so the
+    // draft was written from what the session holds now: speech cut since
+    // cannot come back through `writing/` (Codex review round 33).
+    final currentChecks = <String, Future<DateTime?>>{};
+    Future<DateTime?> currentSummaryAt(String id) =>
+        currentChecks[id] ??= () async {
+          final activity = activities[id];
+          if (summaries == null || transcripts == null || activity == null) {
+            return null;
+          }
+          try {
+            final summary = await summaries.load(id);
+            if (summary == null) return null;
+            final material = await currentSessionMaterial(
+              activity,
+              media: media,
+              cuts: cuts,
+              transcripts: (a) => transcripts.listDocuments(activityId: a),
+            );
+            return material.fingerprint == summary.materialFingerprint
+                ? summary.createdAt
+                : null;
+          } on Object {
+            return null;
+          }
+        }();
+
     final noteChecks = <String, bool>{};
     Future<bool> privateNotes(String id) async {
       if (noteChecks[id] case final known?) return known;
@@ -1084,6 +1117,15 @@ class ExportService {
         continue;
       }
       if (draft == null || !draft.sessionIds.every(chosen.contains)) continue;
+      var current = true;
+      for (final id in draft.sessionIds) {
+        final at = await currentSummaryAt(id);
+        if (at == null || at.isAfter(draft.createdAt)) {
+          current = false;
+          break;
+        }
+      }
+      if (!current) continue;
       // Private sessions, and public ones whose summaries held private
       // thoughts or reflections, as recorded in the draft; a draft from
       // before that record counts as private (Codex review round 29).

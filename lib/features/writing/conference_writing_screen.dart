@@ -505,6 +505,15 @@ class _ConferenceWritingScreenState
         '${m.privateLeftOut} private '
             '${m.privateLeftOut == 1 ? 'session is' : 'sessions are'} left '
             'out.',
+      if (m.outOfDateIds.isNotEmpty)
+        '${m.outOfDateIds.length} '
+            '${m.outOfDateIds.length == 1 ? 'summary is' : 'summaries are'} '
+            'out of date because the session changed after '
+            '${m.outOfDateIds.length == 1 ? 'it was' : 'they were'} made, so '
+            '${m.outOfDateIds.length == 1 ? 'it is' : 'they are'} left out. '
+            'Make ${m.outOfDateIds.length == 1 ? 'it' : 'them'} again on the '
+            'session\'s Summary tab to include '
+            '${m.outOfDateIds.length == 1 ? 'it' : 'them'}.',
       if (unreadable > 0)
         '$unreadable ${unreadable == 1 ? 'summary' : 'summaries'} '
             'could not be read and ${unreadable == 1 ? 'is' : 'are'} left '
@@ -516,7 +525,8 @@ class _ConferenceWritingScreenState
             ? m.sources.isEmpty &&
                       m.privateSources.isEmpty &&
                       m.unreadable == 0 &&
-                      m.privateUnreadable == 0
+                      m.privateUnreadable == 0 &&
+                      m.outOfDateIds.isEmpty
                   ? 'No session in this conference has a summary yet.'
                   // Summaries exist but none can be used for this kind
                   // (Codex review round 30); the notes below say why.
@@ -695,6 +705,17 @@ class _ConferenceWritingScreenState
         key: const Key('writing-label'),
         style: muted,
       ),
+      if (d.sessionIds.any(_material!.outOfDateIds.contains))
+        Text(
+          'A session this draft used has changed since, for example speech '
+          'was cut. The draft may still include it. Check it, or make the '
+          'summary again and write again. It is left out of exports until '
+          'then.',
+          key: const Key('writing-out-of-date'),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.error,
+          ),
+        ),
       if (usesPrivate)
         Text(
           'Uses private sessions. Keep it internal and do not post it.',
