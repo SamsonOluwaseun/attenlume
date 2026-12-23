@@ -513,7 +513,15 @@ class _ConferenceWritingScreenState
     return [
       Text(
         n == 0
-            ? 'No session in this conference has a summary yet.'
+            ? m.sources.isEmpty &&
+                      m.privateSources.isEmpty &&
+                      m.unreadable == 0 &&
+                      m.privateUnreadable == 0
+                  ? 'No session in this conference has a summary yet.'
+                  // Summaries exist but none can be used for this kind
+                  // (Codex review round 30); the notes below say why.
+                  : 'No session summary can be used for a '
+                        '${_kind.label.toLowerCase()}.'
             : 'Uses the summaries of $n ${n == 1 ? 'session' : 'sessions'}.',
         key: const Key('writing-sources'),
       ),
@@ -651,9 +659,16 @@ class _ConferenceWritingScreenState
     // briefing, not be private; otherwise it stays hidden until written
     // again (P3-03).
     final allowed = _material!.allowedIdsFor(_kind);
-    final hidden = d.sessionIds.any((id) => !allowed.contains(id));
     final privateIds = _material!.privateIds;
-    final usesPrivate = d.sessionIds.any(privateIds.contains);
+    // What the draft recorded counts too: its text keeps private words even
+    // after the session's private notes are removed and its summary made
+    // again; a draft from before the record counts as private (Codex
+    // review round 30, as in exports).
+    final usesPrivate =
+        d.sessionIds.any(privateIds.contains) || d.mayUsePrivate;
+    final hidden =
+        d.sessionIds.any((id) => !allowed.contains(id)) ||
+        (usesPrivate && !_kind.allowsPrivate);
     if (hidden) {
       // The text is withheld, not only the Copy button: an editor would
       // still let it be selected and copied.
@@ -662,9 +677,9 @@ class _ConferenceWritingScreenState
           _kind.allowsPrivate
               ? 'This draft uses a session that was deleted, so it is '
                     'hidden. Write again to leave that session out.'
-              : 'This draft uses a session that is now private or was '
-                    'deleted, so it is hidden. Write again to leave that '
-                    'session out.',
+              : 'This draft uses a private session, private thoughts, or '
+                    'a session that was deleted, so it is hidden. Write '
+                    'again to leave them out.',
           key: const Key('writing-private'),
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.error,

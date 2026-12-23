@@ -162,6 +162,7 @@ void main() {
       context: material().context,
     ),
     sessionIds: const ['s0', 's1'],
+    privateSessionIds: const [],
   );
 
   bool enabled(WidgetTester tester, String key) =>
@@ -296,6 +297,72 @@ void main() {
     expect(store.drafts[WritingKind.linkedin]!.privateSessionIds, isEmpty);
   });
 
+  testWidgets('P3-03 a draft keeps its recorded privacy after the session '
+      'is cleaned, and an unrecorded one counts as private (Codex review '
+      'round 30)', (tester) async {
+    WritingDraft recorded(WritingKind kind, String text, List<String>? ids) =>
+        WritingDraft(
+          conferenceId: conferenceId,
+          kind: kind,
+          modelId: 'gemma',
+          createdAt: DateTime.utc(2026, 12, 22),
+          text: text,
+          sourcesFingerprint: 'fp',
+          sessionIds: const ['s0', 's1'],
+          privateSessionIds: ids,
+        );
+    // s1 is public and clean now; the drafts recorded private material.
+    store.drafts[WritingKind.briefing] = recorded(
+      WritingKind.briefing,
+      'Brief',
+      const ['s1'],
+    );
+    store.drafts[WritingKind.linkedin] = recorded(
+      WritingKind.linkedin,
+      'Post',
+      null,
+    );
+    await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
+    expect(find.text('Brief'), findsOneWidget);
+    expect(find.byKey(const Key('writing-draft-private')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-private')), findsOneWidget);
+    expect(find.text('Post'), findsNothing);
+  });
+
+  testWidgets('P3-03 with summaries that cannot be used for a kind, it does '
+      'not say there are none (Codex review round 30)', (tester) async {
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: WritingMaterial(
+        context: const WritingContext(conferenceName: 'Samlytics'),
+        sources: const [],
+        withoutSummary: 0,
+        privateLeftOut: 0,
+        listedPublicIds: const {'s1'},
+        privateSources: [
+          WritingSource(
+            activityId: 's1',
+            title: 'Workshop',
+            summary: summaryOf('s1'),
+            isPrivate: true,
+          ),
+        ],
+        listedOrder: const ['s1'],
+        privateNoteIds: const {'s1'},
+      ),
+    );
+    await tester.tap(find.byKey(const Key('writing-kind-outline')));
+    await tester.pumpAndSettle();
+    expect(
+      text(tester, 'writing-sources'),
+      'No session summary can be used for a presentation outline.',
+    );
+    expect(find.byKey(const Key('writing-create')), findsNothing);
+  });
+
   testWidgets('P3-03 the public kinds still never use private sessions '
       '(owner decision)', (tester) async {
     final engine = FakeTextGenerationEngine(respond: (_) => 'Post.');
@@ -378,6 +445,7 @@ void main() {
         context: material().context,
       ),
       sessionIds: const ['s0', 's1'],
+      privateSessionIds: const [],
     );
     await pump(tester, engine: FakeTextGenerationEngine(respond: (_) => 'x'));
     expect(find.byKey(const Key('writing-text')), findsNothing);
