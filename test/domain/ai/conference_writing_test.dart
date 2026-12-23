@@ -730,6 +730,32 @@ void main() {
       expect(draft.text, 'Draft');
     });
 
+    test('P3-03 without the tokenizer, dense notes are still fitted to the '
+        'context (Codex review round 51)', () async {
+      final engine = FakeTextGenerationEngine(
+        respond: (_) => 'Draft',
+        contextTokens: 2048,
+      )..tokens = (_) => throw StateError('no tokenizer');
+      final dense = [
+        for (final id in ['a', 'b', 'c', 'd'])
+          source(id, summary: summaryOf(id, text: '会議' * 300)),
+      ];
+      await ConferenceWriter(engine: engine).write(
+        WritingKind.briefing,
+        conferenceId: 'conf-1',
+        context: context,
+        sources: dense,
+      );
+      final request = engine.requests.single;
+      // Counted as the real model would: a token per CJK character.
+      expect(
+        cjkTokens(request.system) +
+            cjkTokens(request.prompt) +
+            request.maxOutputTokens,
+        lessThanOrEqualTo(2048),
+      );
+    });
+
     test('P3-03 very long goals are bounded, priority goals first, and '
         'never crowd the notes out (Codex review round 25)', () async {
       final engine = FakeTextGenerationEngine(

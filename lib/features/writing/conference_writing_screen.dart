@@ -217,8 +217,10 @@ class _ConferenceWritingScreenState
       _progress = null;
     });
     TextGenerationEngine? engine;
-    final opening = _opening ??= ref.read(summaryModelAccessProvider).open();
     try {
+      // Inside the guard, so a model that fails as it is asked, not only
+      // later, still resets the screen (Codex review round 51).
+      final opening = _opening ??= ref.read(summaryModelAccessProvider).open();
       try {
         engine = await opening;
       } finally {

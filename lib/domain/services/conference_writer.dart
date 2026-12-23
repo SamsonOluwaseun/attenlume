@@ -128,19 +128,25 @@ class ConferenceWriter {
       final text = writingPrompt(bounded, candidate.lines);
       final counts = await _count(system, text);
       _checkCancelled();
-      final room = counts == null
-          ? null
-          : engine.contextTokens - answer - _overheadTokens - counts.system;
-      if (counts == null || counts.prompt <= room!) {
+      // Without the tokenizer, a cautious bound stands in for the count, so
+      // dense text still fits (Codex review round 51).
+      final room =
+          engine.contextTokens -
+          answer -
+          _overheadTokens -
+          (counts?.system ?? _cautiousTokens(system));
+      final used = counts?.prompt ?? _cautiousTokens(text);
+      if (used <= room) {
         fitted = candidate;
         prompt = text;
         break;
       }
+      if (room <= 0) break;
       // Shrink in proportion to the measured density, with a margin, so
       // text counted at several times the estimate (Chinese, Japanese)
       // still gets a smaller selection rather than none (Codex review
       // round 26).
-      final scaled = (budget * room / counts.prompt * 0.9).floor();
+      final scaled = (budget * room / used * 0.9).floor();
       budget = scaled < budget ? scaled : budget - 1;
     }
     if (fitted == null || prompt == null) {
@@ -202,6 +208,16 @@ class ConferenceWriter {
 
   /// [system] and [prompt] counted with the model's tokenizer, or null if
   /// counting fails, when the cautious estimate the fit used stands.
+  /// A token count no real tokenizer exceeds for prose: a token for every
+  /// non-ASCII code unit (Chinese, Japanese), one per two ASCII characters.
+  static int _cautiousTokens(String text) {
+    var ascii = 0;
+    for (final unit in text.codeUnits) {
+      if (unit < 0x80) ascii++;
+    }
+    return text.length - ascii + (ascii / 2).ceil();
+  }
+
   Future<({int system, int prompt})?> _count(
     String system,
     String prompt,

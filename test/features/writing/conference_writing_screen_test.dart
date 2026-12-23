@@ -35,6 +35,9 @@ class _Model implements SummaryModelAccess {
   final FakeTextGenerationEngine? engine;
   final bool checkFails;
 
+  /// When true, [open] throws as it is called rather than failing later.
+  bool openThrows = false;
+
   /// How many times the model was opened, and a gate [open] waits for.
   int opens = 0;
   Completer<void>? openGate;
@@ -48,8 +51,13 @@ class _Model implements SummaryModelAccess {
   }
 
   @override
-  Future<TextGenerationEngine> open() async {
+  Future<TextGenerationEngine> open() {
     opens++;
+    if (openThrows) throw StateError('Model file missing');
+    return _open();
+  }
+
+  Future<TextGenerationEngine> _open() async {
     await openGate?.future;
     return engine!;
   }
@@ -326,6 +334,22 @@ void main() {
     expect(engine.requests.last.prompt, isNot(contains('My private view')));
     expect(store.drafts[WritingKind.linkedin]!.sessionIds, ['s0']);
     expect(store.drafts[WritingKind.linkedin]!.privateSessionIds, isEmpty);
+  });
+
+  testWidgets('P3-03 a model that fails as it is opened resets the screen '
+      'with an error (Codex review round 51)', (tester) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'Brief.');
+    final model = _Model(engine)..openThrows = true;
+    await pump(tester, engine: engine, model: model);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(text(tester, 'writing-error'), contains('could not be written'));
+    expect(find.byKey(const Key('writing-stop')), findsNothing);
+    expect(find.byKey(const Key('writing-create')), findsOneWidget);
+    model.openThrows = false;
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(store.drafts[WritingKind.briefing]!.text, 'Brief.');
   });
 
   testWidgets('P3-03 Stop then Write while the model is checked waits for '
