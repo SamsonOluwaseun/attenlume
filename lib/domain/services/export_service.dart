@@ -519,6 +519,9 @@ class ExportService {
     // timeline: a draft must not bring back speech from it (Codex review
     // round 53).
     final trimmedAway = <String, List<CutRange>>{};
+    // Transcripts read for the export, reused to check drafts so nothing
+    // is read twice (Codex review round 56). Absent when the read failed.
+    final readTranscripts = <String, List<TranscriptDocument>>{};
     // Segments a trimmed copy replaces, whose speech must end inside the
     // recording to be exported (Codex review round 54).
     final trimmedSegments = <String, Set<String>>{};
@@ -817,7 +820,11 @@ class ExportService {
           cuts: activeCuts,
           files: files,
           audioMode: mode,
-          documents: await _savedTranscripts(store, a.id),
+          documents: await _savedTranscripts(
+            store,
+            a.id,
+            into: readTranscripts,
+          ),
         );
       }
 
@@ -868,6 +875,7 @@ class ExportService {
               transcripts: store,
               trimmedAway: trimmedAway,
               trimmedSegments: trimmedSegments,
+              readTranscripts: readTranscripts,
             )
           : const [],
     );
@@ -1081,6 +1089,7 @@ class ExportService {
     required TranscriptStore? transcripts,
     Map<String, List<CutRange>> trimmedAway = const {},
     Map<String, Set<String>> trimmedSegments = const {},
+    Map<String, List<TranscriptDocument>> readTranscripts = const {},
   }) async {
     final WritingStore store;
     try {
@@ -1103,10 +1112,15 @@ class ExportService {
     // the session holds now: speech cut since cannot come back through
     // `writing/` (Codex review rounds 33 and 34). Fingerprints, not times,
     // so a clock change cannot fool it.
-    // One scan for every session a draft may need (Codex review round 44).
-    final lookup = transcripts == null
+    // The export's own reads are reused; a session it could not read is
+    // tried once more on its own, and failing makes its drafts unknown
+    // (Codex review rounds 44 and 56).
+    final Future<List<TranscriptDocument>> Function(String)? lookup =
+        transcripts == null
         ? null
-        : transcriptIndex(() => transcripts.listDocuments(activityIds: chosen));
+        : (id) async =>
+              readTranscripts[id] ??
+              await transcripts.listDocuments(activityId: id);
     final currentChecks = <String, Future<String?>>{};
     Future<String?> currentFingerprint(String id) =>
         currentChecks[id] ??= () async {
@@ -1179,10 +1193,13 @@ class ExportService {
   /// reports it (FR-TRN-08).
   Future<List<TranscriptDocument>> _savedTranscripts(
     TranscriptStore store,
-    String activityId,
-  ) async {
+    String activityId, {
+    Map<String, List<TranscriptDocument>>? into,
+  }) async {
     try {
-      return await store.listDocuments(activityId: activityId);
+      final documents = await store.listDocuments(activityId: activityId);
+      into?[activityId] = documents;
+      return documents;
     } on FileSystemException {
       return const [];
     } on ArgumentError {

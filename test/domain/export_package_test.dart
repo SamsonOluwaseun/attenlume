@@ -33,6 +33,26 @@ Future<ExportWriteResult> _inlineWriter(
 const _keynoteFolder = 'activities/001_0930_keynote_data-mesh-in-practice';
 const _gapsFolder = 'activities/001_0930_keynote_gaps';
 
+/// Records each transcript listing: the session read, or 'scan' for a
+/// listing of several sessions at once.
+class _CountingTranscripts extends TranscriptStore {
+  _CountingTranscripts(super.root);
+
+  final calls = <String>[];
+
+  @override
+  Future<List<TranscriptDocument>> listDocuments({
+    String? activityId,
+    Set<String>? activityIds,
+  }) {
+    calls.add(activityId ?? 'scan');
+    return super.listDocuments(
+      activityId: activityId,
+      activityIds: activityIds,
+    );
+  }
+}
+
 void main() {
   late TestData t;
   late Directory temp;
@@ -669,7 +689,9 @@ void main() {
 
     setUp(() {
       summaries = SummaryStore(Directory(p.join(temp.path, 'summaries')));
-      transcripts = TranscriptStore(Directory(p.join(temp.path, 'appdata')));
+      transcripts = _CountingTranscripts(
+        Directory(p.join(temp.path, 'appdata')),
+      );
       service = ExportService(
         conferences: t.conferences,
         activities: t.activities,
@@ -969,6 +991,19 @@ void main() {
       ];
       expect(await written(ExportAudioMode.original), hasLength(1));
       expect(await written(ExportAudioMode.trimmed), isEmpty);
+    });
+
+    test('P3-03 checking drafts reuses the transcripts the export read '
+        '(Codex review round 56)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      final counting = transcripts as _CountingTranscripts;
+      counting.calls.clear();
+      final texts = generatedTexts(await export(id));
+      expect(texts.containsKey('writing/linkedin.md'), isTrue);
+      // One read per exported session, and no second scan for the drafts.
+      expect(counting.calls.where((c) => c == keynote.id), hasLength(1));
+      expect(counting.calls, isNot(contains('scan')));
     });
 
     test('P3-03 a draft saved before session material was recorded is left '

@@ -56,19 +56,30 @@ Future<SessionMaterial> currentSessionMaterial(
 
 /// A lookup by activity over [listAll], which is called at most once, so
 /// many sessions' transcripts come from one scan (Codex review rounds 42
-/// and 44).
+/// and 44). If that scan fails, each session is read on its own with
+/// [listOne], so one unreadable session fails only itself (Codex review
+/// round 56).
 Future<List<TranscriptDocument>> Function(String activityId) transcriptIndex(
-  Future<List<TranscriptDocument>> Function() listAll,
-) {
-  Future<Map<String, List<TranscriptDocument>>>? byActivity;
+  Future<List<TranscriptDocument>> Function() listAll, {
+  Future<List<TranscriptDocument>> Function(String activityId)? listOne,
+}) {
+  Future<Map<String, List<TranscriptDocument>>?>? byActivity;
   return (activityId) async {
     final index = await (byActivity ??= () async {
+      final List<TranscriptDocument> all;
+      try {
+        all = await listAll();
+      } on Object {
+        if (listOne == null) rethrow;
+        return null;
+      }
       final grouped = <String, List<TranscriptDocument>>{};
-      for (final document in await listAll()) {
+      for (final document in all) {
         (grouped[document.activityId] ??= []).add(document);
       }
       return grouped;
     }());
+    if (index == null) return listOne!(activityId);
     return index[activityId] ?? const [];
   };
 }

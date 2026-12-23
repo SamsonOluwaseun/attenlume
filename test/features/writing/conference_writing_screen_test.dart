@@ -679,6 +679,24 @@ void main() {
     expect(scans, 1);
   });
 
+  test('P3-03 a failed transcript scan fails only the unreadable session '
+      '(Codex review round 56)', () async {
+    final one = <String>[];
+    final lookup = transcriptIndex(
+      () async => throw const FileSystemException('One folder unreadable'),
+      listOne: (id) async {
+        one.add(id);
+        if (id == 'bad') {
+          throw const FileSystemException('Unreadable');
+        }
+        return const [];
+      },
+    );
+    expect(await lookup('good'), isEmpty);
+    await expectLater(lookup('bad'), throwsA(isA<FileSystemException>()));
+    expect(one, ['good', 'bad']);
+  });
+
   test('P3-03 material: sessions are only read when they have a summary or '
       'a saved draft used them (Codex review round 37)', () async {
     final activities = ActivityRepository(db);

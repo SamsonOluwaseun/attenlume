@@ -203,6 +203,9 @@ final summaryTranscriptIndexProvider =
             () async =>
                 TranscriptStore(await appDataDirectory())
                     .listDocuments(activityIds: activityIds),
+            listOne: (id) async =>
+                TranscriptStore(await appDataDirectory())
+                    .listDocuments(activityId: id),
           ),
     );
 
