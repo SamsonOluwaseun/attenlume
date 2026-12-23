@@ -15,6 +15,7 @@ enum WritingKind {
     'Briefing note',
     answerTokens: 700,
     words: 450,
+    allowsPrivate: true,
     brief:
         'Write a one-page briefing note for colleagues who did not attend. '
         'Use these headings: Context, Key findings, Implications for us, '
@@ -64,6 +65,7 @@ enum WritingKind {
     required this.answerTokens,
     required this.words,
     required this.brief,
+    this.allowsPrivate = false,
   });
 
   /// Stable name used in file names; never change it.
@@ -76,6 +78,11 @@ enum WritingKind {
   /// Target length at full [answerTokens].
   final int words;
   final String brief;
+
+  /// True for the internal briefing only: it may use private sessions, as
+  /// it is for colleagues, not for publishing (owner decision, P3-03). The
+  /// public kinds never do (BUILD_GUIDE 15.1).
+  final bool allowsPrivate;
 
   static WritingKind? fromKey(String key) {
     for (final k in values) {
@@ -91,11 +98,15 @@ class WritingSource {
     required this.activityId,
     required this.title,
     required this.summary,
+    this.isPrivate = false,
   });
 
   final String activityId;
   final String title;
   final SessionSummary summary;
+
+  /// A private session: only kinds with [WritingKind.allowsPrivate] use it.
+  final bool isPrivate;
 }
 
 /// The conference context every kind is written for.
@@ -238,7 +249,7 @@ String writingSourcesFingerprint(
     // (Codex review round 18).
     for (final s in sources)
       '${s.activityId}|${s.title}|${s.summary.createdAt.toIso8601String()}|'
-          '${s.summary.materialFingerprint}',
+          '${s.summary.materialFingerprint}${s.isPrivate ? '|private' : ''}',
   ];
   return sha256.convert(utf8.encode(parts.join('\n'))).toString();
 }

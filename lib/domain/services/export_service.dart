@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../data/ai/writing_store.dart';
 import '../../data/filesystem/cuts_manifest.dart';
 import '../../data/filesystem/export_space.dart';
 import '../../data/filesystem/export_writer.dart';
@@ -19,6 +20,7 @@ import '../../data/repositories/planned_session_repository.dart';
 import '../../data/repositories/repository_support.dart';
 import '../../data/transcription/transcript_store.dart';
 import '../../platform/storage/free_space_probe.dart';
+import '../ai/conference_writing.dart';
 import '../models/activity.dart';
 import '../models/conference.dart';
 import '../models/enums.dart';
@@ -186,6 +188,17 @@ class ExportedActivity {
   final ExportTranscript? transcript;
 }
 
+/// A saved writing draft as it goes into the export (P3-03).
+class ExportedWritingDraft {
+  const ExportedWritingDraft(this.draft, {required this.usesPrivate});
+
+  final WritingDraft draft;
+
+  /// True when it was written from a private session (only the briefing can
+  /// be); such a draft is only here when private items are included.
+  final bool usesPrivate;
+}
+
 /// What contributors see when adding files.
 class ExportContext {
   const ExportContext({
@@ -197,6 +210,7 @@ class ExportContext {
     required this.activities,
     required this.privateActivitiesExcluded,
     required this.privateNotesExcluded,
+    this.writingDrafts = const [],
   });
 
   final Conference conference;
@@ -209,6 +223,10 @@ class ExportContext {
   final List<ExportedActivity> activities;
   final int privateActivitiesExcluded;
   final int privateNotesExcluded;
+
+  /// Saved writing drafts whose sessions are all in this export (P3-03).
+  /// Only in exports with notes and details.
+  final List<ExportedWritingDraft> writingDrafts;
 }
 
 /// A generated text file a contributor adds. [path] is relative to the
@@ -408,6 +426,7 @@ class ExportService {
     this.clock = systemUtcClock,
     this.transcriptStore,
     this.plannedSessions,
+    this.writingStore,
   });
 
   final ConferenceRepository conferences;
@@ -433,6 +452,10 @@ class ExportService {
 
   /// The imported agenda (ADR-082). Null leaves it out of `conference.json`.
   final PlannedSessionRepository? plannedSessions;
+
+  /// Saved writing drafts (P3-03). Null leaves them out. Only read for
+  /// exports with notes and details; reading never loads a model.
+  final Future<WritingStore> Function()? writingStore;
 
   /// Calendar days (conference timezone) that have activities, for the
   /// one-day scope.
@@ -794,6 +817,16 @@ class ExportService {
       activities: exported,
       privateActivitiesExcluded: privateExcluded,
       privateNotesExcluded: privateNotes,
+      writingDrafts: request.content.text && writingStore != null
+          ? await _writingDrafts(
+              conference.id,
+              chosen: {for (final (_, a) in chosen) a.id},
+              privateIds: {
+                for (final a in all)
+                  if (a.isPrivate) a.id,
+              },
+            )
+          : const [],
     );
     // Contributor files for each activity go after its own files.
     if (request.content.text) {
@@ -988,6 +1021,39 @@ class ExportService {
       });
       rethrow;
     }
+  }
+
+  /// Saved drafts whose sessions are all in [chosen], the activities this
+  /// export holds. Private activities are only chosen when private items
+  /// are included, so a briefing written from one follows that choice; the
+  /// public kinds are never exported with a private session, matching the
+  /// writing screen, which hides them. A draft that cannot be read is left
+  /// out rather than stopping the export.
+  Future<List<ExportedWritingDraft>> _writingDrafts(
+    String conferenceId, {
+    required Set<String> chosen,
+    required Set<String> privateIds,
+  }) async {
+    final WritingStore store;
+    try {
+      store = await writingStore!();
+    } on Object {
+      return const [];
+    }
+    final drafts = <ExportedWritingDraft>[];
+    for (final kind in WritingKind.values) {
+      WritingDraft? draft;
+      try {
+        draft = await store.load(conferenceId, kind);
+      } on Object {
+        continue;
+      }
+      if (draft == null || !draft.sessionIds.every(chosen.contains)) continue;
+      final usesPrivate = draft.sessionIds.any(privateIds.contains);
+      if (usesPrivate && !kind.allowsPrivate) continue;
+      drafts.add(ExportedWritingDraft(draft, usesPrivate: usesPrivate));
+    }
+    return drafts;
   }
 
   /// The activity's readable saved transcripts. One that cannot be read

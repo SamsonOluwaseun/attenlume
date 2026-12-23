@@ -13,6 +13,7 @@ import '../../domain/services/export_import_service.dart';
 import '../../domain/services/export_service.dart';
 import '../../platform/share/export_sharer.dart';
 import '../capture/recording_providers.dart';
+import '../writing/writing_providers.dart';
 
 /// Local export (FR-EXP-01 to 07, FR-EXP-10, ADR-040) [P1-21].
 final exportServiceProvider = Provider<ExportService>(
@@ -27,6 +28,7 @@ final exportServiceProvider = Provider<ExportService>(
     freeSpace: ref.watch(freeSpaceProbeProvider),
     transcriptStore: _transcriptStore,
     plannedSessions: ref.watch(plannedSessionRepositoryProvider),
+    writingStore: ref.watch(writingStoreProvider),
   ),
 );
 

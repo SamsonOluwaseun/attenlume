@@ -38,7 +38,9 @@ class _ConferenceWritingScreenState
 
   /// [writingSourcesFingerprint] of [_material], computed once when it
   /// loads, not on every rebuild while typing (Codex review round 24).
-  String? _materialFingerprint;
+  /// Keyed by [WritingKind.allowsPrivate]: the briefing is written from
+  /// more sessions than the public kinds.
+  Map<bool, String> _materialFingerprints = const {};
 
   /// Unsaved text per kind, kept when switching kinds so edits are not lost.
   final _unsaved = <WritingKind, String>{};
@@ -123,12 +125,17 @@ class _ConferenceWritingScreenState
     if (!mounted) return;
     setState(() {
       _material = material;
-      _materialFingerprint = material == null
-          ? null
-          : writingSourcesFingerprint(
-              material.sources,
-              context: material.context,
-            );
+      _materialFingerprints = material == null
+          ? const {}
+          : {
+              for (final allows in [false, true])
+                allows: writingSourcesFingerprint(
+                  material.sourcesFor(
+                    allows ? WritingKind.briefing : WritingKind.linkedin,
+                  ),
+                  context: material.context,
+                ),
+            };
       _unavailable = unavailable;
       _loading = false;
       _draftLoading = true;
@@ -189,7 +196,9 @@ class _ConferenceWritingScreenState
 
   Future<void> _write() async {
     final material = _material;
-    if (material == null || material.sources.isEmpty || _running) return;
+    if (material == null || material.sourcesFor(_kind).isEmpty || _running) {
+      return;
+    }
     if (_recording()) {
       setState(() => _error = _recordingMessage);
       return;
@@ -217,7 +226,7 @@ class _ConferenceWritingScreenState
         kind,
         conferenceId: widget.conferenceId,
         context: material.context,
-        sources: material.sources,
+        sources: material.sourcesFor(kind),
         onProgress: (p) {
           // A stopped run's late callbacks must not move the new run's bar.
           if (current()) setState(() => _progress = p);
@@ -473,19 +482,23 @@ class _ConferenceWritingScreenState
 
   List<Widget> _sourceRows(TextStyle? muted) {
     final m = _material!;
-    final n = m.sources.length;
+    final sources = m.sourcesFor(_kind);
+    final n = sources.length;
+    final privateUsed = sources.where((s) => s.isPrivate).length;
+    final without = m.withoutSummaryFor(_kind);
+    final unreadable = m.unreadableFor(_kind);
     final notes = <String>[
-      if (m.withoutSummary > 0)
-        '${m.withoutSummary} ${m.withoutSummary == 1 ? 'session has' : 'sessions have'} '
+      if (without > 0)
+        '$without ${without == 1 ? 'session has' : 'sessions have'} '
             'no summary yet. Make one on the session\'s Summary tab to '
             'include it.',
-      if (m.privateLeftOut > 0)
+      if (!_kind.allowsPrivate && m.privateLeftOut > 0)
         '${m.privateLeftOut} private '
             '${m.privateLeftOut == 1 ? 'session is' : 'sessions are'} left '
             'out.',
-      if (m.unreadable > 0)
-        '${m.unreadable} ${m.unreadable == 1 ? 'summary' : 'summaries'} '
-            'could not be read and ${m.unreadable == 1 ? 'is' : 'are'} left '
+      if (unreadable > 0)
+        '$unreadable ${unreadable == 1 ? 'summary' : 'summaries'} '
+            'could not be read and ${unreadable == 1 ? 'is' : 'are'} left '
             'out.',
     ];
     return [
@@ -495,6 +508,13 @@ class _ConferenceWritingScreenState
             : 'Uses the summaries of $n ${n == 1 ? 'session' : 'sessions'}.',
         key: const Key('writing-sources'),
       ),
+      if (privateUsed > 0)
+        Text(
+          'Includes $privateUsed private '
+          '${privateUsed == 1 ? 'session' : 'sessions'}. Keep this briefing '
+          'internal.',
+          key: const Key('writing-private-included'),
+        ),
       for (final note in notes) Text(note, style: muted),
       const SizedBox(height: TokenSpace.space3),
     ];
@@ -528,7 +548,8 @@ class _ConferenceWritingScreenState
 
   List<Widget> _actionRows(ThemeData theme) {
     if (_running) return const [];
-    final canWrite = _unavailable == null && _material!.sources.isNotEmpty;
+    final canWrite =
+        _unavailable == null && _material!.sourcesFor(_kind).isNotEmpty;
     // A saved draft that cannot be read is reported whether or not writing
     // is available (Codex review round 11).
     final unreadable = [
@@ -609,18 +630,26 @@ class _ConferenceWritingScreenState
   }
 
   List<Widget> _draftRows(ThemeData theme, TextStyle? muted, WritingDraft d) {
-    final stale = d.sourcesFingerprint != _materialFingerprint;
-    // Every session this draft used must still exist and not be private;
-    // otherwise it stays hidden until written again (P3-03).
-    final public = _material!.publicIds;
-    final usesPrivate = d.sessionIds.any((id) => !public.contains(id));
-    if (usesPrivate) {
+    final stale =
+        d.sourcesFingerprint != _materialFingerprints[_kind.allowsPrivate];
+    // Every session this draft used must still exist and, except for the
+    // briefing, not be private; otherwise it stays hidden until written
+    // again (P3-03).
+    final allowed = _material!.allowedIdsFor(_kind);
+    final hidden = d.sessionIds.any((id) => !allowed.contains(id));
+    final privateIds = _material!.privateIds;
+    final usesPrivate = d.sessionIds.any(privateIds.contains);
+    if (hidden) {
       // The text is withheld, not only the Copy button: an editor would
       // still let it be selected and copied.
       return [
         Text(
-          'This draft uses a session that is now private or was deleted, '
-          'so it is hidden. Write again to leave that session out.',
+          _kind.allowsPrivate
+              ? 'This draft uses a session that was deleted, so it is '
+                    'hidden. Write again to leave that session out.'
+              : 'This draft uses a session that is now private or was '
+                    'deleted, so it is hidden. Write again to leave that '
+                    'session out.',
           key: const Key('writing-private'),
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.error,
@@ -636,6 +665,12 @@ class _ConferenceWritingScreenState
         key: const Key('writing-label'),
         style: muted,
       ),
+      if (usesPrivate)
+        Text(
+          'Uses private sessions. Keep it internal and do not post it.',
+          key: const Key('writing-draft-private'),
+          style: theme.textTheme.bodyMedium,
+        ),
       if (isSmallWritingModel(d.modelId))
         Text(
           'Written by the small model, which can credit a point to the '

@@ -21,6 +21,10 @@ class WritingMaterial {
     required this.privateLeftOut,
     this.unreadable = 0,
     this.listedPublicIds,
+    this.privateSources = const [],
+    this.privateWithoutSummary = 0,
+    this.privateUnreadable = 0,
+    this.listedOrder,
   });
 
   final WritingContext context;
@@ -31,14 +35,27 @@ class WritingMaterial {
   /// Non-private sessions with no summary yet.
   final int withoutSummary;
 
-  /// Private sessions, never given to the model for writing.
+  /// Private sessions. Only the briefing uses them ([WritingKind.allowsPrivate]).
   final int privateLeftOut;
 
-  /// Summaries that could not be read.
+  /// Summaries of non-private sessions that could not be read.
   final int unreadable;
 
   /// The public sessions as listed by the loader; null uses the sources.
   final Set<String>? listedPublicIds;
+
+  /// Private sessions with a saved summary, in conference order.
+  final List<WritingSource> privateSources;
+
+  /// Private sessions with no summary yet.
+  final int privateWithoutSummary;
+
+  /// Summaries of private sessions that could not be read.
+  final int privateUnreadable;
+
+  /// Every session as listed by the loader, in conference order; null
+  /// puts public sources before private ones.
+  final List<String>? listedOrder;
 
   /// Sessions that exist now and are not private, with or without a summary
   /// (defaults to the sources). A draft is shown only when every session it
@@ -46,11 +63,51 @@ class WritingMaterial {
   /// marked private, keeps it hidden (P3-03).
   Set<String> get publicIds =>
       listedPublicIds ?? {for (final s in sources) s.activityId};
+
+  /// Private sessions that exist now, with or without a summary.
+  Set<String> get privateIds {
+    final listed = listedOrder;
+    if (listed == null) return {for (final s in privateSources) s.activityId};
+    final public = publicIds;
+    return {
+      for (final id in listed)
+        if (!public.contains(id)) id,
+    };
+  }
+
+  /// The sessions [kind] may use: public ones, and private ones too for the
+  /// briefing. A draft of [kind] is shown only when every session it used
+  /// is still in here.
+  Set<String> allowedIdsFor(WritingKind kind) =>
+      kind.allowsPrivate ? {...publicIds, ...privateIds} : publicIds;
+
+  /// The summaries [kind] is written from, in conference order.
+  List<WritingSource> sourcesFor(WritingKind kind) {
+    if (!kind.allowsPrivate || privateSources.isEmpty) return sources;
+    final all = [...sources, ...privateSources];
+    final order = listedOrder;
+    if (order == null) return all;
+    final place = {for (final (i, id) in order.indexed) id: i};
+    return all..sort(
+      (a, b) => (place[a.activityId] ?? order.length).compareTo(
+        place[b.activityId] ?? order.length,
+      ),
+    );
+  }
+
+  /// Sessions [kind] could use that have no summary yet.
+  int withoutSummaryFor(WritingKind kind) =>
+      withoutSummary + (kind.allowsPrivate ? privateWithoutSummary : 0);
+
+  /// Summaries [kind] could use that could not be read.
+  int unreadableFor(WritingKind kind) =>
+      unreadable + (kind.allowsPrivate ? privateUnreadable : 0);
 }
 
 /// Loads a conference's goals, role and session summaries. Private sessions
-/// are left out of every kind (FR-ACT, BUILD_GUIDE 15.1: private
-/// conversations are never suggested for public use).
+/// are kept apart: only the internal briefing uses them (owner decision);
+/// the public kinds never do (BUILD_GUIDE 15.1: private conversations are
+/// never suggested for public use).
 final writingMaterialProvider =
     Provider<Future<WritingMaterial?> Function(String conferenceId)>(
       (ref) => (conferenceId) async {
@@ -77,31 +134,43 @@ final writingMaterialProvider =
             .listForConference(conferenceId);
         final store = await ref.read(summaryStoreProvider)();
         final sources = <WritingSource>[];
+        final privateSources = <WritingSource>[];
         var without = 0;
+        var privateWithout = 0;
         var private = 0;
         final publicIds = <String>{};
         var unreadable = 0;
+        var privateUnreadable = 0;
         for (final a in activities) {
           if (a.isPrivate) {
             private++;
-            continue;
+          } else {
+            publicIds.add(a.id);
           }
-          publicIds.add(a.id);
           try {
             final summary = await store.load(a.id);
             if (summary == null) {
-              without++;
+              if (a.isPrivate) {
+                privateWithout++;
+              } else {
+                without++;
+              }
             } else {
-              sources.add(
+              (a.isPrivate ? privateSources : sources).add(
                 WritingSource(
                   activityId: a.id,
                   title: a.title,
                   summary: summary,
+                  isPrivate: a.isPrivate,
                 ),
               );
             }
           } on Object {
-            unreadable++;
+            if (a.isPrivate) {
+              privateUnreadable++;
+            } else {
+              unreadable++;
+            }
           }
         }
         return WritingMaterial(
@@ -118,6 +187,10 @@ final writingMaterialProvider =
           privateLeftOut: private,
           listedPublicIds: publicIds,
           unreadable: unreadable,
+          privateSources: privateSources,
+          privateWithoutSummary: privateWithout,
+          privateUnreadable: privateUnreadable,
+          listedOrder: [for (final a in activities) a.id],
         );
       },
     );

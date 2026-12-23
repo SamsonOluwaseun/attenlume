@@ -179,11 +179,104 @@ void main() {
       'Uses the summaries of 2 sessions.',
     );
     expect(find.textContaining('1 session has no summary yet'), findsOneWidget);
+    // The briefing may use private sessions, so it reports none left out;
+    // the public kinds do.
+    expect(find.textContaining('private session is left out'), findsNothing);
+    expect(find.text('Write briefing note'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
     expect(
       find.textContaining('1 private session is left out'),
       findsOneWidget,
     );
-    expect(find.text('Write briefing note'), findsOneWidget);
+  });
+
+  WritingMaterial withPrivate() => WritingMaterial(
+    context: const WritingContext(conferenceName: 'Samlytics'),
+    sources: [source('s0'), source('s2')],
+    withoutSummary: 0,
+    privateLeftOut: 1,
+    listedPublicIds: const {'s0', 's2'},
+    privateSources: [
+      WritingSource(
+        activityId: 's1',
+        title: 'Private chat',
+        summary: summaryOf('s1', text: 'A confidential plan was shared.'),
+        isPrivate: true,
+      ),
+    ],
+    listedOrder: const ['s0', 's1', 's2'],
+  );
+
+  testWidgets('P3-03 the briefing uses private sessions, in conference '
+      'order, and says to keep it internal (owner decision)', (tester) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'Internal brief.');
+    await pump(tester, engine: engine, given: withPrivate());
+    expect(
+      text(tester, 'writing-sources'),
+      'Uses the summaries of 3 sessions.',
+    );
+    expect(
+      text(tester, 'writing-private-included'),
+      'Includes 1 private session. Keep this briefing internal.',
+    );
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    final prompt = engine.requests.single.prompt;
+    expect(prompt, contains('A confidential plan was shared.'));
+    expect(
+      prompt.indexOf('Session s0'),
+      lessThan(prompt.indexOf('Private chat')),
+    );
+    expect(
+      prompt.indexOf('Private chat'),
+      lessThan(prompt.indexOf('Session s2')),
+    );
+    expect(store.drafts[WritingKind.briefing]!.sessionIds, ['s0', 's1', 's2']);
+    expect(find.byKey(const Key('writing-draft-private')), findsOneWidget);
+    expect(find.byKey(const Key('writing-private')), findsNothing);
+    expect(find.byKey(const Key('writing-copy')), findsOneWidget);
+    // Not stale: the briefing's fingerprint covers the private session.
+    expect(find.byKey(const Key('writing-stale')), findsNothing);
+  });
+
+  testWidgets('P3-03 the public kinds still never use private sessions '
+      '(owner decision)', (tester) async {
+    final engine = FakeTextGenerationEngine(respond: (_) => 'Post.');
+    await pump(tester, engine: engine, given: withPrivate());
+    await tester.tap(find.byKey(const Key('writing-kind-linkedin')));
+    await tester.pumpAndSettle();
+    expect(
+      text(tester, 'writing-sources'),
+      'Uses the summaries of 2 sessions.',
+    );
+    expect(find.byKey(const Key('writing-private-included')), findsNothing);
+    await tester.tap(find.byKey(const Key('writing-create')));
+    await tester.pumpAndSettle();
+    expect(
+      engine.requests.single.prompt,
+      isNot(contains('A confidential plan was shared.')),
+    );
+    expect(store.drafts[WritingKind.linkedin]!.sessionIds, ['s0', 's2']);
+    expect(find.byKey(const Key('writing-draft-private')), findsNothing);
+  });
+
+  testWidgets('P3-03 a briefing stays shown when a session it used is made '
+      'private, but a public kind is hidden (owner decision)', (tester) async {
+    // Both drafts used s0 and s1; s1 is private now.
+    store.drafts[WritingKind.briefing] = saved(WritingKind.briefing, 'Brief');
+    store.drafts[WritingKind.blog] = saved(WritingKind.blog, 'Blog');
+    await pump(
+      tester,
+      engine: FakeTextGenerationEngine(respond: (_) => 'x'),
+      given: withPrivate(),
+    );
+    expect(find.text('Brief'), findsOneWidget);
+    expect(find.byKey(const Key('writing-draft-private')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('writing-kind-blog')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('writing-private')), findsOneWidget);
+    expect(find.text('Blog'), findsNothing);
   });
 
   testWidgets('P3-03 writing makes an editable draft, labelled as '
@@ -816,8 +909,8 @@ void main() {
     expect(find.byKey(const Key('writing-progress')), findsNothing);
   });
 
-  test('P3-03 material: private sessions are never used, sessions without '
-      'a summary are counted, priority goals come first', () async {
+  test('P3-03 material: private sessions only go to the briefing, sessions '
+      'without a summary are counted, priority goals come first', () async {
     final activities = ActivityRepository(db);
     final typeId = (await activities.types())
         .firstWhere((t) => t.key == 'session')
@@ -857,6 +950,18 @@ void main() {
     final m = (await container.read(writingMaterialProvider)(conferenceId))!;
     expect(m.sources.map((s) => s.activityId), [open.id]);
     expect(m.privateLeftOut, 1);
+    // Only the briefing uses the private session, in conference order.
+    expect(m.sourcesFor(WritingKind.linkedin).map((s) => s.activityId), [
+      open.id,
+    ]);
+    expect(m.sourcesFor(WritingKind.briefing).map((s) => s.activityId), [
+      open.id,
+      private.id,
+    ]);
+    expect(m.sourcesFor(WritingKind.briefing).last.isPrivate, isTrue);
+    expect(m.privateIds, {private.id});
+    expect(m.allowedIdsFor(WritingKind.briefing), contains(private.id));
+    expect(m.allowedIdsFor(WritingKind.blog), isNot(contains(private.id)));
     // Public sessions with or without a summary; never the private one.
     expect(m.publicIds, hasLength(2));
     expect(m.publicIds, contains(open.id));
