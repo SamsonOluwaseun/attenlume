@@ -139,7 +139,11 @@ class WritingDraft {
     this.sessionsLeftOut = 0,
     this.edited = false,
     List<String>? privateSessionIds,
+    Map<String, String>? materialFingerprints,
   }) : createdAt = createdAt.toUtc(),
+       materialFingerprints = materialFingerprints == null
+           ? null
+           : Map.unmodifiable(materialFingerprints),
        sessionIds = List.unmodifiable(sessionIds),
        privateSessionIds = privateSessionIds == null
            ? null
@@ -174,6 +178,13 @@ class WritingDraft {
   /// not known, so treated as private.
   final List<String>? privateSessionIds;
 
+  /// For each session given to the model, the
+  /// [SessionSummary.materialFingerprint] of the summary used: what the
+  /// session held when it was summarised. Exports compare it with the
+  /// session now, so a draft from before speech was cut is left out. Null
+  /// for a draft saved before this was recorded (Codex review round 34).
+  final Map<String, String>? materialFingerprints;
+
   /// True unless the draft is known to use no private material.
   bool get mayUsePrivate =>
       privateSessionIds == null || privateSessionIds!.isNotEmpty;
@@ -189,6 +200,7 @@ class WritingDraft {
     sessionsLeftOut: sessionsLeftOut,
     edited: true,
     privateSessionIds: privateSessionIds,
+    materialFingerprints: materialFingerprints,
   );
 
   Map<String, Object> toJson() => {
@@ -203,6 +215,7 @@ class WritingDraft {
     'sessionsLeftOut': sessionsLeftOut,
     'edited': edited,
     'privateSessionIds': ?privateSessionIds,
+    'materialFingerprints': ?materialFingerprints,
   };
 
   factory WritingDraft.fromJson(Object? json) {
@@ -221,6 +234,11 @@ class WritingDraft {
             (json['privateSessionIds'] is! List ||
                 (json['privateSessionIds'] as List).any(
                   (i) => i is! String,
+                ))) ||
+        (json['materialFingerprints'] != null &&
+            (json['materialFingerprints'] is! Map ||
+                (json['materialFingerprints'] as Map).values.any(
+                  (v) => v is! String,
                 )))) {
       throw const FormatException('Invalid writing draft');
     }
@@ -242,6 +260,8 @@ class WritingDraft {
         sessionsLeftOut: json['sessionsLeftOut'] as int,
         edited: json['edited'] as bool,
         privateSessionIds: (json['privateSessionIds'] as List?)?.cast<String>(),
+        materialFingerprints: (json['materialFingerprints'] as Map?)
+            ?.cast<String, String>(),
       );
     } on ArgumentError {
       throw const FormatException('Invalid writing draft');

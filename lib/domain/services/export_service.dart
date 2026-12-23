@@ -1064,29 +1064,23 @@ class ExportService {
     // private notes; one that cannot be read counts as private, as does
     // every session when summaries cannot be checked (Codex review round
     // 31, matching the writing screen).
-    // A draft is exported only when every session it used has a summary
-    // that matches the session now and is no newer than the draft, so the
-    // draft was written from what the session holds now: speech cut since
-    // cannot come back through `writing/` (Codex review round 33).
-    final currentChecks = <String, Future<DateTime?>>{};
-    Future<DateTime?> currentSummaryAt(String id) =>
+    // A draft is exported only when, for every session it used, the
+    // material its summary was made from (recorded in the draft) is what
+    // the session holds now: speech cut since cannot come back through
+    // `writing/` (Codex review rounds 33 and 34). Fingerprints, not times,
+    // so a clock change cannot fool it.
+    final currentChecks = <String, Future<String?>>{};
+    Future<String?> currentFingerprint(String id) =>
         currentChecks[id] ??= () async {
           final activity = activities[id];
-          if (summaries == null || transcripts == null || activity == null) {
-            return null;
-          }
+          if (transcripts == null || activity == null) return null;
           try {
-            final summary = await summaries.load(id);
-            if (summary == null) return null;
-            final material = await currentSessionMaterial(
+            return (await currentSessionMaterial(
               activity,
               media: media,
               cuts: cuts,
               transcripts: (a) => transcripts.listDocuments(activityId: a),
-            );
-            return material.fingerprint == summary.materialFingerprint
-                ? summary.createdAt
-                : null;
+            )).fingerprint;
           } on Object {
             return null;
           }
@@ -1117,13 +1111,12 @@ class ExportService {
         continue;
       }
       if (draft == null || !draft.sessionIds.every(chosen.contains)) continue;
-      var current = true;
+      final recorded = draft.materialFingerprints;
+      var current = recorded != null;
       for (final id in draft.sessionIds) {
-        final at = await currentSummaryAt(id);
-        if (at == null || at.isAfter(draft.createdAt)) {
-          current = false;
-          break;
-        }
+        if (!current) break;
+        final now = await currentFingerprint(id);
+        current = now != null && now == recorded![id];
       }
       if (!current) continue;
       // Private sessions, and public ones whose summaries held private

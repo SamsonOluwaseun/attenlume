@@ -718,13 +718,24 @@ void main() {
       List<String> sessionIds, {
       bool edited = false,
       List<String>? privateSessionIds = const [],
+      bool recordFingerprints = true,
     }) async {
-      // Each real session gets a current summary unless the test made one.
+      // Each real session gets a current summary unless the test made one,
+      // and the draft records what each session held when written.
+      final fingerprints = <String, String>{};
       for (final id in sessionIds) {
-        if (await t.activities.get(id) != null &&
-            await summaries.load(id) == null) {
-          await fresh(id);
+        final activity = await t.activities.get(id);
+        if (activity == null) {
+          fingerprints[id] = 'gone';
+          continue;
         }
+        if (await summaries.load(id) == null) await fresh(id);
+        fingerprints[id] = (await currentSessionMaterial(
+          activity,
+          media: t.media,
+          cuts: t.cuts,
+          transcripts: (a) => transcripts.listDocuments(activityId: a),
+        )).fingerprint;
       }
       await WritingStore(mediaRoot).save(
         WritingDraft(
@@ -738,6 +749,7 @@ void main() {
           sessionsLeftOut: 1,
           edited: edited,
           privateSessionIds: privateSessionIds,
+          materialFingerprints: recordFingerprints ? fingerprints : null,
         ),
       );
     }
@@ -882,10 +894,24 @@ void main() {
       await t.cuts.add(keynote.id, startOffsetMs: 0, endOffsetMs: 10000);
       expect(written(await export(id)), isEmpty);
 
-      // A new summary of the cut session is newer than the draft, so the
-      // draft was not written from it.
-      await fresh(keynote.id, at: DateTime.utc(2026, 11, 6));
+      // A new summary of the cut session, even one dated before the draft
+      // (a clock moved back), does not make the draft current: the draft
+      // recorded the material before the cut (Codex review round 34).
+      await fresh(keynote.id, at: DateTime.utc(2026, 11, 1));
       expect(written(await export(id)), isEmpty);
+    });
+
+    test('P3-03 a draft saved before session material was recorded is left '
+        'out (Codex review round 34)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.outline, 'Slide 1: Mesh', [
+        keynote.id,
+      ], recordFingerprints: false);
+      expect(
+        generatedTexts(await export(id)).keys
+            .where((k) => k.startsWith('writing/')),
+        isEmpty,
+      );
     });
 
     test('P3-03 a draft saved before private material was recorded counts '

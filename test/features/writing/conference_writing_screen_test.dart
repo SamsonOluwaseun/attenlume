@@ -445,6 +445,43 @@ void main() {
     }
   });
 
+  test('P3-03 material: a summary with private thoughts keeps the session '
+      'private after it goes out of date (Codex review round 34)', () async {
+    final activities = ActivityRepository(db);
+    final typeId = (await activities.types())
+        .firstWhere((t) => t.key == 'session')
+        .id;
+    final session = await activities.create(
+      conferenceId: conferenceId,
+      typeId: typeId,
+    );
+    final temp = await Directory.systemTemp.createTemp('attenlume_wm_');
+    addTearDown(() => temp.delete(recursive: true));
+    final summaries = SummaryStore(temp);
+    await summaries.save(await freshSummary(session, hasPrivateNotes: true));
+    await activities.update(
+      session.id,
+      const ActivitiesCompanion(notesMd: Value('Changed later.')),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        conferenceRepositoryProvider.overrideWithValue(conferences),
+        activityRepositoryProvider.overrideWithValue(activities),
+        summaryStoreProvider.overrideWithValue(() async => summaries),
+        mediaAssetRepositoryProvider.overrideWithValue(
+          MediaAssetRepository(db),
+        ),
+        cutRangeRepositoryProvider.overrideWithValue(CutRangeRepository(db)),
+        summaryTranscriptsProvider.overrideWithValue((_) async => const []),
+      ],
+    );
+    addTearDown(container.dispose);
+    final m = (await container.read(writingMaterialProvider)(conferenceId))!;
+    expect(m.outOfDateIds, {session.id});
+    expect(m.privateNoteIds, {session.id});
+    expect(m.allowedIdsFor(WritingKind.linkedin), isEmpty);
+  });
+
   testWidgets('P3-03 with summaries that cannot be used for a kind, it does '
       'not say there are none (Codex review round 30)', (tester) async {
     await pump(

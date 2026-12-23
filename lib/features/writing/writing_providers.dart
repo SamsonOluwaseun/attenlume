@@ -187,22 +187,26 @@ final writingMaterialProvider =
               } else {
                 without++;
               }
-            } else if (!await _isCurrent(
-              summary.materialFingerprint,
-              () => currentSessionMaterial(
-                a,
-                media: media,
-                cuts: cuts,
-                transcripts: transcripts,
-              ),
-            )) {
-              outOfDateIds.add(a.id);
             } else {
               // A summary of a public session may still repeat its private
               // thoughts or reflections; one saved before that was
-              // recorded may too (Codex review round 29).
+              // recorded may too (Codex review round 29). This holds even
+              // when it is out of date, so older drafts stay hidden (round
+              // 34).
               final private = a.isPrivate || summary.mayHavePrivateNotes;
               if (!a.isPrivate && private) privateNoteIds.add(a.id);
+              if (!await _isCurrent(
+                summary.materialFingerprint,
+                () => currentSessionMaterial(
+                  a,
+                  media: media,
+                  cuts: cuts,
+                  transcripts: transcripts,
+                ),
+              )) {
+                outOfDateIds.add(a.id);
+                continue;
+              }
               (private ? privateSources : sources).add(
                 WritingSource(
                   activityId: a.id,

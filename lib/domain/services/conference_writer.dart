@@ -150,6 +150,11 @@ class ConferenceWriter {
           if (s.isPrivate && fitted.sessionIds.contains(s.activityId))
             s.activityId,
       ],
+      materialFingerprints: {
+        for (final s in sources)
+          if (fitted.sessionIds.contains(s.activityId))
+            s.activityId: s.summary.materialFingerprint,
+      },
     );
   }
 
