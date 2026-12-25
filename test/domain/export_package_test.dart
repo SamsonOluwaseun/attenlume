@@ -3,19 +3,26 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:attenlume/app/app_version.dart';
+import 'package:attenlume/data/ai/summary_store.dart';
+import 'package:attenlume/data/ai/writing_store.dart';
 import 'package:attenlume/data/filesystem/export_writer.dart';
 import 'package:attenlume/data/filesystem/folder_export.dart';
 import 'package:attenlume/data/filesystem/media_paths.dart';
+import 'package:attenlume/data/transcription/transcript_store.dart';
+import 'package:attenlume/domain/ai/conference_writing.dart';
 import 'package:attenlume/domain/models/activity.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/services/export_package.dart';
 import 'package:attenlume/domain/services/export_service.dart';
 import 'package:attenlume/domain/services/private_notes.dart';
+import 'package:attenlume/domain/services/session_material_source.dart';
+import 'package:attenlume/domain/transcription/transcript.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import '../fixtures/fake_free_space_probe.dart';
 import '../fixtures/fixtures.dart';
+import 'ai/conference_writing_test.dart' show summaryOf;
 
 Future<ExportWriteResult> _inlineWriter(
   ExportWritePlan plan, {
@@ -25,6 +32,26 @@ Future<ExportWriteResult> _inlineWriter(
 
 const _keynoteFolder = 'activities/001_0930_keynote_data-mesh-in-practice';
 const _gapsFolder = 'activities/001_0930_keynote_gaps';
+
+/// Records each transcript listing: the session read, or 'scan' for a
+/// listing of several sessions at once.
+class _CountingTranscripts extends TranscriptStore {
+  _CountingTranscripts(super.root);
+
+  final calls = <String>[];
+
+  @override
+  Future<List<TranscriptDocument>> listDocuments({
+    String? activityId,
+    Set<String>? activityIds,
+  }) {
+    calls.add(activityId ?? 'scan');
+    return super.listDocuments(
+      activityId: activityId,
+      activityIds: activityIds,
+    );
+  }
+}
 
 void main() {
   late TestData t;
@@ -653,6 +680,450 @@ void main() {
       expect(formatOffsetMmSs(65999), '01:05');
       expect(formatOffsetMmSs(-5000), '-00:05');
       expect(formatOffsetMmSs(75 * 60000), '75:00');
+    });
+  });
+
+  group('P3-03 writing drafts in exports (owner decision)', () {
+    late SummaryStore summaries;
+    late TranscriptStore transcripts;
+
+    setUp(() {
+      summaries = SummaryStore(Directory(p.join(temp.path, 'summaries')));
+      transcripts = _CountingTranscripts(
+        Directory(p.join(temp.path, 'appdata')),
+      );
+      service = ExportService(
+        conferences: t.conferences,
+        activities: t.activities,
+        media: t.media,
+        cuts: t.cuts,
+        jobs: t.exports,
+        mediaRoot: () async => mediaRoot,
+        tempRoot: () async => Directory(p.join(temp.path, 'cache')),
+        freeSpace: FakeFreeSpaceProbe(64 << 30),
+        reserveBytes: 0,
+        writer: _inlineWriter,
+        clock: t.clock.call,
+        writingStore: () async => WritingStore(mediaRoot),
+        summaryStore: () async => summaries,
+        transcriptStore: () async => transcripts,
+      );
+    });
+
+    /// Saves a summary of session [id] that matches the session now, made
+    /// at [at] (before the drafts by default).
+    Future<void> fresh(
+      String id, {
+      bool hasPrivateNotes = false,
+      DateTime? at,
+    }) async {
+      final activity = (await t.activities.get(id))!;
+      final material = await currentSessionMaterial(
+        activity,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          id,
+          at: at ?? DateTime.utc(2026, 11, 5, 12),
+          fingerprint: material.fingerprint,
+          hasPrivateNotes: hasPrivateNotes,
+        ),
+      );
+    }
+
+    Future<void> save(
+      String conferenceId,
+      WritingKind kind,
+      String text,
+      List<String> sessionIds, {
+      bool edited = false,
+      List<String>? privateSessionIds = const [],
+      bool recordFingerprints = true,
+    }) async {
+      // Each real session gets a current summary unless the test made one,
+      // and the draft records what each session held when written.
+      final fingerprints = <String, String>{};
+      for (final id in sessionIds) {
+        final activity = await t.activities.get(id);
+        if (activity == null) {
+          fingerprints[id] = 'gone';
+          continue;
+        }
+        if (await summaries.load(id) == null) await fresh(id);
+        fingerprints[id] = (await currentSessionMaterial(
+          activity,
+          media: t.media,
+          cuts: t.cuts,
+          transcripts: (a) => transcripts.listDocuments(activityId: a),
+        )).fingerprint;
+      }
+      await WritingStore(mediaRoot).save(
+        WritingDraft(
+          conferenceId: conferenceId,
+          kind: kind,
+          modelId: 'gemma-4-e2b',
+          createdAt: DateTime.utc(2026, 11, 5, 18),
+          text: text,
+          sourcesFingerprint: 'fp',
+          sessionIds: sessionIds,
+          sessionsLeftOut: 1,
+          edited: edited,
+          privateSessionIds: privateSessionIds,
+          materialFingerprints: recordFingerprints ? fingerprints : null,
+        ),
+      );
+    }
+
+    test('P3-03 a draft from public sessions is exported with its label, '
+        'and listed in the README and manifest', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.linkedin, 'Smaller teams win.', [
+        keynote.id,
+      ], edited: true);
+      final out = await export(id);
+      final texts = generatedTexts(out);
+      final post = texts['writing/linkedin.md']!;
+      expect(post, startsWith('# LinkedIn post: Samlytics Conference 2026'));
+      expect(post, contains('Machine-generated by gemma-4-e2b'));
+      expect(post, contains('edited by you'));
+      expect(post, contains('1 session did not fit the AI model'));
+      expect(post, contains('Smaller teams win.'));
+      expect(post, isNot(contains('Keep it internal')));
+      expect(texts[readmeFileName], contains('`writing/`'));
+      expect(texts[readmeFileName], contains('linkedin post'));
+      final manifest =
+          jsonDecode(texts[manifestFileName]!) as Map<String, dynamic>;
+      expect(manifest['writing'], [
+        {
+          'kind': 'linkedin',
+          'label': 'LinkedIn post',
+          'file': 'writing/linkedin.md',
+          'model_id': 'gemma-4-e2b',
+          'created_at_utc': '2026-11-05T18:00:00.000Z',
+          'edited': true,
+          'session_ids': [keynote.id],
+          'sessions_left_out': 1,
+          'uses_private_sessions': false,
+        },
+      ]);
+      // In the checksums like every other file (FR-EXP-06).
+      expect(read(out, checksumFileName), contains('writing/linkedin.md'));
+    });
+
+    test('P3-03 a briefing from a private session is only exported when '
+        'private items are included, marked internal', () async {
+      final (id, keynote, private) = await conference();
+      await save(id, WritingKind.briefing, 'Supplier pricing is moving.', [
+        keynote.id,
+        private.id,
+      ]);
+      final without = generatedTexts(await export(id));
+      expect(without.keys.where((k) => k.startsWith('writing/')), isEmpty);
+      for (final text in without.values) {
+        expect(text, isNot(contains('Supplier pricing is moving.')));
+      }
+      expect(
+        (jsonDecode(without[manifestFileName]!) as Map).containsKey('writing'),
+        isFalse,
+      );
+
+      final withPrivate = generatedTexts(
+        await export(id, includePrivate: true),
+      );
+      final brief = withPrivate['writing/briefing.md']!;
+      expect(brief, contains('Supplier pricing is moving.'));
+      expect(
+        brief,
+        contains('Uses private sessions. Keep it internal and do not post it.'),
+      );
+      final manifest =
+          jsonDecode(withPrivate[manifestFileName]!) as Map<String, dynamic>;
+      expect(
+        ((manifest['writing'] as List).single as Map)['uses_private_sessions'],
+        isTrue,
+      );
+    });
+
+    test('P3-03 a briefing whose public session summary held private '
+        'thoughts needs private items; a public kind never goes (Codex '
+        'review round 29)', () async {
+      final (id, keynote, _) = await conference();
+      await save(
+        id,
+        WritingKind.briefing,
+        'Brief with thoughts.',
+        [keynote.id],
+        privateSessionIds: [keynote.id],
+      );
+      await save(
+        id,
+        WritingKind.linkedin,
+        'Post with thoughts.',
+        [keynote.id],
+        privateSessionIds: [keynote.id],
+      );
+      final without = generatedTexts(await export(id));
+      expect(without.keys.where((k) => k.startsWith('writing/')), isEmpty);
+      final withPrivate = generatedTexts(
+        await export(id, includePrivate: true),
+      );
+      expect(withPrivate.keys.where((k) => k.startsWith('writing/')), [
+        'writing/briefing.md',
+      ]);
+      expect(withPrivate['writing/briefing.md'], contains('Keep it internal'));
+    });
+
+    test(
+      'P3-03 a draft is held back when its session\'s summary now holds '
+      'private thoughts, as on the writing screen (Codex review round 31)',
+      () async {
+        final (id, keynote, _) = await conference();
+        await save(id, WritingKind.briefing, 'Clean brief.', [keynote.id]);
+        await save(id, WritingKind.linkedin, 'Clean post.', [keynote.id]);
+        expect(
+          generatedTexts(await export(id)).keys
+              .where((k) => k.startsWith('writing/')),
+          ['writing/briefing.md', 'writing/linkedin.md'],
+        );
+        await fresh(keynote.id, hasPrivateNotes: true);
+        expect(
+          generatedTexts(await export(id)).keys
+              .where((k) => k.startsWith('writing/')),
+          isEmpty,
+        );
+        expect(
+          generatedTexts(await export(id, includePrivate: true)).keys
+              .where((k) => k.startsWith('writing/')),
+          ['writing/briefing.md'],
+        );
+      },
+    );
+
+    test('P3-03 a draft is left out once speech or a bookmark in its session '
+        'is cut, even after the summary is made again (Codex review round '
+        '33)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      List<String> written(ExportOutcome out) =>
+          generatedTexts(out).keys
+              .where((k) => k.startsWith('writing/'))
+              .toList();
+      expect(written(await export(id)), ['writing/linkedin.md']);
+
+      // The bookmark at 5 seconds is cut: the summary no longer matches.
+      await t.cuts.add(keynote.id, startOffsetMs: 0, endOffsetMs: 10000);
+      expect(written(await export(id)), isEmpty);
+
+      // A new summary of the cut session, even one dated before the draft
+      // (a clock moved back), does not make the draft current: the draft
+      // recorded the material before the cut (Codex review round 34).
+      await fresh(keynote.id, at: DateTime.utc(2026, 11, 1));
+      expect(written(await export(id)), isEmpty);
+    });
+
+    test('P3-03 a draft using speech a trimmed copy leaves out is not in a '
+        'trimmed export (Codex review round 53)', () async {
+      final (id, keynote, _) = await conference();
+      final first = (await t.media.segmentsFor(keynote.id)).first;
+      await transcripts.saveOriginal(
+        TranscriptDocument(
+          activityId: keynote.id,
+          segmentId: first.id,
+          machineSpans: [
+            TranscriptSpan(
+              start: const Duration(milliseconds: 20010),
+              end: const Duration(milliseconds: 20040),
+              text: 'Words in a tiny gap.',
+            ),
+          ],
+          createdAt: DateTime.utc(2026, 11, 4, 12),
+          modelId: 'tiny-en',
+        ),
+      );
+      // The 50 ms left between the two cuts is too short to keep, so the
+      // trimmed copy drops it, and its words with it.
+      await t.cuts.add(keynote.id, startOffsetMs: 15000, endOffsetMs: 20000);
+      await t.cuts.add(keynote.id, startOffsetMs: 20050, endOffsetMs: 25000);
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      Future<List<String>> written(ExportAudioMode mode) async => [
+        for (final e in (await service.plan(
+          ExportRequest(conferenceId: id, audioMode: mode),
+        )).entries)
+          if (e.relativePath.contains('/writing/') ||
+              e.relativePath.startsWith('writing/'))
+            e.relativePath,
+      ];
+      expect(await written(ExportAudioMode.original), hasLength(1));
+      expect(await written(ExportAudioMode.trimmed), isEmpty);
+    });
+
+    test('P3-03 a draft using speech that runs past a trimmed recording is '
+        'not in a trimmed export (Codex review round 54)', () async {
+      final (id, keynote, _) = await conference();
+      final first = (await t.media.segmentsFor(keynote.id)).first;
+      final endMs = first.durationMs!;
+      await transcripts.saveOriginal(
+        TranscriptDocument(
+          activityId: keynote.id,
+          segmentId: first.id,
+          machineSpans: [
+            TranscriptSpan(
+              start: Duration(milliseconds: endMs - 1000),
+              end: Duration(milliseconds: endMs + 1000),
+              text: 'Words past the end.',
+            ),
+          ],
+          createdAt: DateTime.utc(2026, 11, 4, 12),
+          modelId: 'tiny-en',
+        ),
+      );
+      // Any cut in the recording makes the trimmed export replace it.
+      await t.cuts.add(keynote.id, startOffsetMs: 15000, endOffsetMs: 20000);
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      Future<List<String>> written(ExportAudioMode mode) async => [
+        for (final e in (await service.plan(
+          ExportRequest(conferenceId: id, audioMode: mode),
+        )).entries)
+          if (e.relativePath.contains('writing/')) e.relativePath,
+      ];
+      expect(await written(ExportAudioMode.original), hasLength(1));
+      expect(await written(ExportAudioMode.trimmed), isEmpty);
+    });
+
+    test('P3-03 a public draft from an unchanged summary saved before '
+        'privacy was recorded is exported (Codex review round 60)', () async {
+      final (id, keynote, _) = await conference();
+      // The fixture's keynote holds private notes; a public session
+      // without them stands in for an older summary's session.
+      final talk = await t.activities.create(
+        conferenceId: id,
+        typeId: builtinTypeId('keynote'),
+        title: 'Data products',
+        notesMd: 'Public note.',
+      );
+      final material = await currentSessionMaterial(
+        talk,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          talk.id,
+          at: DateTime.utc(2026, 11, 5, 12),
+          fingerprint: material.fingerprint,
+          hasPrivateNotes: null,
+        ),
+      );
+      await save(id, WritingKind.linkedin, 'Post.', [talk.id]);
+      expect(
+        generatedTexts(await export(id)).containsKey('writing/linkedin.md'),
+        isTrue,
+      );
+      // The keynote, with private notes, keeps an older summary private.
+      final km = await currentSessionMaterial(
+        keynote,
+        media: t.media,
+        cuts: t.cuts,
+        transcripts: (a) => transcripts.listDocuments(activityId: a),
+      );
+      await summaries.save(
+        summaryOf(
+          keynote.id,
+          at: DateTime.utc(2026, 11, 5, 12),
+          fingerprint: km.fingerprint,
+          hasPrivateNotes: null,
+        ),
+      );
+      await save(id, WritingKind.blog, 'Blog.', [keynote.id]);
+      expect(
+        generatedTexts(await export(id)).containsKey('writing/blog.md'),
+        isFalse,
+      );
+    });
+
+    test('P3-03 checking drafts reuses the transcripts the export read '
+        '(Codex review round 56)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.linkedin, 'Post.', [keynote.id]);
+      final counting = transcripts as _CountingTranscripts;
+      counting.calls.clear();
+      final texts = generatedTexts(await export(id));
+      expect(texts.containsKey('writing/linkedin.md'), isTrue);
+      // One read per exported session, and no second scan for the drafts.
+      expect(counting.calls.where((c) => c == keynote.id), hasLength(1));
+      expect(counting.calls, isNot(contains('scan')));
+    });
+
+    test('P3-03 a draft saved before session material was recorded is left '
+        'out (Codex review round 34)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.outline, 'Slide 1: Mesh', [
+        keynote.id,
+      ], recordFingerprints: false);
+      expect(
+        generatedTexts(await export(id)).keys
+            .where((k) => k.startsWith('writing/')),
+        isEmpty,
+      );
+    });
+
+    test('P3-03 a draft saved before private material was recorded counts '
+        'as private (Codex review round 29)', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.briefing, 'Old brief.', [
+        keynote.id,
+      ], privateSessionIds: null);
+      await save(id, WritingKind.outline, 'Old outline.', [
+        keynote.id,
+      ], privateSessionIds: null);
+      expect(
+        generatedTexts(await export(id)).keys
+            .where((k) => k.startsWith('writing/')),
+        isEmpty,
+      );
+      expect(
+        generatedTexts(await export(id, includePrivate: true)).keys
+            .where((k) => k.startsWith('writing/')),
+        ['writing/briefing.md'],
+      );
+    });
+
+    test('P3-03 a public kind written before a session was made private is '
+        'never exported, even with private items', () async {
+      final (id, keynote, private) = await conference();
+      await save(id, WritingKind.blog, 'Old blog.', [keynote.id, private.id]);
+      final texts = generatedTexts(await export(id, includePrivate: true));
+      expect(texts.containsKey('writing/blog.md'), isFalse);
+    });
+
+    test('P3-03 drafts are left out of media-only exports, of exports '
+        'missing one of their sessions, and when unreadable', () async {
+      final (id, keynote, _) = await conference();
+      await save(id, WritingKind.outline, 'Slide 1: Mesh', [keynote.id]);
+      await save(id, WritingKind.linkedin, 'Gone.', [keynote.id, 'deleted']);
+      final blog = File(
+        p.joinAll([
+          mediaRoot.path,
+          ...MediaPaths.conferenceFolder(id).split('/'),
+          'writing',
+          'blog.json',
+        ]),
+      );
+      await blog.writeAsString('not json');
+
+      final audio = await export(id, content: ExportContent.audioOnly);
+      expect(
+        generatedTexts(audio).keys.where((k) => k.startsWith('writing/')),
+        isEmpty,
+      );
+      final texts = generatedTexts(await export(id));
+      expect(texts.keys.where((k) => k.startsWith('writing/')), [
+        'writing/outline.md',
+      ]);
     });
   });
 

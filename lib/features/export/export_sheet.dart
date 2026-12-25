@@ -376,6 +376,18 @@ class _ExportSheetState extends ConsumerState<ExportSheet> {
         _content,
         (v) => _content = v,
       ),
+      // Saved drafts go into text exports; say so before anything is shared
+      // (Codex review round 61).
+      if (_content.text) ...[
+        const SizedBox(height: TokenSpace.space1),
+        Text(
+          'Also includes your saved writing drafts (briefing, posts, '
+          'outline), edits included, when every session they used is in '
+          'this export.',
+          key: const Key('export-writing-note'),
+          style: muted,
+        ),
+      ],
       if (_content.audio) ...[
         _label(theme, 'Audio'),
         _chips<ExportAudioMode>(

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:attenlume/app/theme/app_theme.dart';
 import 'package:attenlume/data/ai/summary_store.dart';
+import 'package:attenlume/domain/ai/session_material.dart';
 import 'package:attenlume/domain/ai/session_summary.dart';
 import 'package:attenlume/domain/ai/summary_prompt.dart';
 import 'package:attenlume/domain/ai/text_generation_engine.dart';
@@ -226,6 +227,54 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       await tester.runAsync(() => store.delete('a1'));
     }
+  });
+
+  testWidgets('P3-03 a recording changed while the section is open reloads '
+      'its material (Codex review round 52)', (tester) async {
+    var loads = 0;
+    Future<void> show(Map<String, MaterialSegment> segments) =>
+        tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              summaryTranscriptsProvider.overrideWithValue((_) async {
+                loads++;
+                return [_transcript()];
+              }),
+              summaryStoreProvider.overrideWithValue(() async => store),
+              summaryModelAccessProvider.overrideWithValue(_Model(null)),
+              summaryBlockedByRecordingProvider.overrideWithValue(() => false),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.light(),
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: SummarySection(
+                    activityId: 'a1',
+                    title: 'Data quality for small teams',
+                    notesMd: null,
+                    bookmarks: const [],
+                    cuts: const [],
+                    segments: segments,
+                    canPlay: true,
+                    onPlayFrom: (_) {},
+                    onOpenTranscription: () async {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+    await show({'m1': (startMs: 0, durationMs: 60000)});
+    await settle(tester);
+    expect(loads, 1);
+    // The same segments in a new map: nothing to reload.
+    await show({'m1': (startMs: 0, durationMs: 60000)});
+    await settle(tester);
+    expect(loads, 1);
+    // The recording was trimmed.
+    await show({'m1': (startMs: 0, durationMs: 30000)});
+    await settle(tester);
+    expect(loads, 2);
   });
 
   testWidgets('P3-12 a recording started while instructions load stops the '

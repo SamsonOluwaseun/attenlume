@@ -8,6 +8,7 @@ import '../../data/repositories/repository_providers.dart';
 import '../../data/transcription/transcript_store.dart';
 import '../../domain/ai/summary_prompt.dart';
 import '../../domain/ai/text_generation_engine.dart';
+import '../../domain/services/session_material_source.dart';
 import '../../domain/transcription/transcript.dart';
 import '../../platform/ai/language_model_store.dart';
 import '../../platform/ai/llama_text_generation_engine.dart';
@@ -185,6 +186,27 @@ final summaryTranscriptsProvider =
           (activityId) async =>
               TranscriptStore(await appDataDirectory())
                   .listDocuments(activityId: activityId),
+    );
+
+/// Looks up the saved transcripts of the given sessions (one conference's)
+/// with one scan, made on the first lookup, that opens only their folders
+/// (Codex review rounds 42 and 43). Each call gives a fresh index, so one
+/// screen load sees one snapshot.
+final summaryTranscriptIndexProvider =
+    Provider<
+      Future<List<TranscriptDocument>> Function(String activityId) Function(
+        Set<String> activityIds,
+      )
+    >(
+      (ref) =>
+          (activityIds) => transcriptIndex(
+            () async =>
+                TranscriptStore(await appDataDirectory())
+                    .listDocuments(activityIds: activityIds),
+            listOne: (id) async =>
+                TranscriptStore(await appDataDirectory())
+                    .listDocuments(activityId: id),
+          ),
     );
 
 /// True while a recording holds the recorder: a summary would compete with

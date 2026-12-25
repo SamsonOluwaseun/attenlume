@@ -189,6 +189,7 @@ class SessionSummariser {
       questions: result.questions,
       chunkCount: chunks.length,
       leftOut: leftOut + result.leftOut,
+      hasPrivateNotes: material.hasPrivateNotes,
     );
   }
 

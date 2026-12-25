@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:crypto/crypto.dart';
 
 import '../models/media.dart';
+import '../services/private_notes.dart';
 import '../transcription/transcript.dart';
 
 /// What a line of session material is (P3-02, ADR-076 item 5).
@@ -34,6 +35,10 @@ class MaterialLine {
   int get estimatedTokens => estimateTokens(render()) + 1;
 }
 
+/// A recording in the session as the review timeline places it now: its
+/// start on the activity timeline and its length, in milliseconds.
+typedef MaterialSegment = ({int startMs, int durationMs});
+
 /// A bookmark placed on the review timeline (its offset already resolved).
 typedef MaterialBookmark = ({int offsetMs, String? label, String? note});
 
@@ -41,7 +46,7 @@ typedef MaterialBookmark = ({int offsetMs, String? label, String? note});
 /// (with the user's corrections), bookmarks and notes, nothing else
 /// (ADR-076 item 5). Speech inside an active cut is left out.
 class SessionMaterial {
-  SessionMaterial._(this.title, this.lines);
+  SessionMaterial._(this.title, this.lines, {this.hasPrivateNotes = false});
 
   factory SessionMaterial.build({
     required String title,
@@ -49,7 +54,15 @@ class SessionMaterial {
     List<MaterialBookmark> bookmarks = const [],
     String? notesMd,
     List<CutRange> cuts = const [],
+    Map<String, MaterialSegment>? segments,
+    Set<String> wholeSpansOnly = const {},
   }) {
+    bool touchesCut(Duration start, Duration end) => cuts.any(
+      (c) =>
+          !c.isDeleted &&
+          start.inMilliseconds < c.endOffsetMs &&
+          c.startOffsetMs < end.inMilliseconds,
+    );
     bool cut(Duration at) => cuts.any(
       (c) =>
           !c.isDeleted &&
@@ -58,12 +71,47 @@ class SessionMaterial {
     );
     final timed = <MaterialLine>[];
     for (final document in transcripts) {
+      // With the session's recordings given, speech is placed exactly as
+      // exported transcripts place it: a transcript of a recording no
+      // longer in the session is left out (round 44), lines are placed from
+      // where the recording starts now, not the start saved with the
+      // transcript, and lines beyond a shortened recording are left out
+      // (Codex review round 46).
+      final MaterialSegment? placed;
+      if (segments != null) {
+        placed = segments[document.segmentId];
+        if (placed == null) continue;
+      } else {
+        placed = null;
+      }
+      final offset = placed == null
+          ? document.segmentOffset
+          : Duration(milliseconds: placed.startMs);
       for (var i = 0; i < document.machineSpans.length; i++) {
         final span = document.machineSpans[i];
-        final start = span.start + document.segmentOffset;
-        final middle = start + (span.end - span.start) ~/ 2;
+        if (placed != null &&
+            placed.durationMs > 0 &&
+            (span.start.inMilliseconds >= placed.durationMs ||
+                // A trimmed export keeps only speech wholly inside the
+                // recording (Codex review round 54).
+                (wholeSpansOnly.contains(document.segmentId) &&
+                    span.end.inMilliseconds > placed.durationMs))) {
+          continue;
+        }
+        final start = span.start + offset;
+        final end = span.end + offset;
         final text = _clean(document.textAt(i));
-        if (text.isEmpty || cut(middle)) continue;
+        // Speech that a cut touches at all is left out, as in exported
+        // transcripts, so a summary or draft cannot keep what an export
+        // removes (Codex review round 41). A zero-length span still marks
+        // a moment.
+        if (text.isEmpty ||
+            touchesCut(
+              start,
+              end > start ? end : start + const Duration(milliseconds: 1),
+            )) {
+          continue;
+        }
         timed.add(
           MaterialLine(kind: MaterialKind.speech, text: text, at: start),
         );
@@ -100,10 +148,24 @@ class SessionMaterial {
     return SessionMaterial._(
       _clean(title),
       List.unmodifiable([...notes, ...timed]),
+      hasPrivateNotes:
+          bookmarks.any(
+            (b) => b.label?.trim() == privateThoughtLabel && !_cutAt(b, cut),
+          ) ||
+          (notesMd ?? '').contains(privateReflectionMarker) ||
+          (notesMd ?? '').contains(privateReflectionEndMarker),
     );
   }
 
+  static bool _cutAt(MaterialBookmark b, bool Function(Duration) cut) =>
+      b.offsetMs < 0 || cut(Duration(milliseconds: b.offsetMs));
+
   final String title;
+
+  /// True when a private thought bookmark or a private reflection in the
+  /// notes is part of the material (FR-EXP-10). A summary made from it may
+  /// repeat private words, so only the internal briefing uses it.
+  final bool hasPrivateNotes;
 
   /// Notes first, then timed lines in order.
   final List<MaterialLine> lines;
@@ -114,10 +176,19 @@ class SessionMaterial {
   List<Duration> get timestamps => [for (final line in lines) ?line.at];
 
   /// Changes whenever anything a summary is built from changes, so a saved
-  /// summary can say it is out of date.
+  /// summary can say it is out of date. That includes whether the material
+  /// holds private notes, so a summary is out of date when only that
+  /// changes (Codex review round 36). Material without private notes keeps
+  /// the fingerprint it had before.
   String get fingerprint => sha256
       .convert(
-        utf8.encode([title, for (final l in lines) l.render()].join('\n')),
+        utf8.encode(
+          [
+            title,
+            for (final l in lines) l.render(),
+            if (hasPrivateNotes) '\u0000private-notes',
+          ].join('\n'),
+        ),
       )
       .toString();
 

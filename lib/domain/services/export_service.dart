@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../../data/ai/summary_store.dart';
+import '../../data/ai/writing_store.dart';
 import '../../data/filesystem/cuts_manifest.dart';
 import '../../data/filesystem/export_space.dart';
 import '../../data/filesystem/export_writer.dart';
@@ -19,6 +21,7 @@ import '../../data/repositories/planned_session_repository.dart';
 import '../../data/repositories/repository_support.dart';
 import '../../data/transcription/transcript_store.dart';
 import '../../platform/storage/free_space_probe.dart';
+import '../ai/conference_writing.dart';
 import '../models/activity.dart';
 import '../models/conference.dart';
 import '../models/enums.dart';
@@ -33,6 +36,7 @@ import 'export_transcript.dart';
 import 'permanent_trim_service.dart';
 import 'private_notes.dart';
 import 'review_timeline.dart';
+import 'session_material_source.dart';
 
 /// Which activities an export covers (FR-EXP-01).
 sealed class ExportSelection {
@@ -186,6 +190,17 @@ class ExportedActivity {
   final ExportTranscript? transcript;
 }
 
+/// A saved writing draft as it goes into the export (P3-03).
+class ExportedWritingDraft {
+  const ExportedWritingDraft(this.draft, {required this.usesPrivate});
+
+  final WritingDraft draft;
+
+  /// True when it was written from a private session (only the briefing can
+  /// be); such a draft is only here when private items are included.
+  final bool usesPrivate;
+}
+
 /// What contributors see when adding files.
 class ExportContext {
   const ExportContext({
@@ -197,6 +212,7 @@ class ExportContext {
     required this.activities,
     required this.privateActivitiesExcluded,
     required this.privateNotesExcluded,
+    this.writingDrafts = const [],
   });
 
   final Conference conference;
@@ -209,6 +225,10 @@ class ExportContext {
   final List<ExportedActivity> activities;
   final int privateActivitiesExcluded;
   final int privateNotesExcluded;
+
+  /// Saved writing drafts whose sessions are all in this export (P3-03).
+  /// Only in exports with notes and details.
+  final List<ExportedWritingDraft> writingDrafts;
 }
 
 /// A generated text file a contributor adds. [path] is relative to the
@@ -408,6 +428,8 @@ class ExportService {
     this.clock = systemUtcClock,
     this.transcriptStore,
     this.plannedSessions,
+    this.writingStore,
+    this.summaryStore,
   });
 
   final ConferenceRepository conferences;
@@ -433,6 +455,15 @@ class ExportService {
 
   /// The imported agenda (ADR-082). Null leaves it out of `conference.json`.
   final PlannedSessionRepository? plannedSessions;
+
+  /// Saved writing drafts (P3-03). Null leaves them out. Only read for
+  /// exports with notes and details; reading never loads a model.
+  final Future<WritingStore> Function()? writingStore;
+
+  /// Saved session summaries, read only to check a draft's sessions for
+  /// private notes, as the writing screen does. Null treats every public
+  /// session in a draft as possibly holding private notes.
+  final Future<SummaryStore> Function()? summaryStore;
 
   /// Calendar days (conference timezone) that have activities, for the
   /// one-day scope.
@@ -483,6 +514,22 @@ class ExportService {
     );
     final entries = <ExportEntry>[];
     final exported = <ExportedActivity>[];
+    // Audio a trimmed copy leaves out beyond the cuts themselves (pieces
+    // too short to keep, whole segments cut), on each activity's
+    // timeline: a draft must not bring back speech from it (Codex review
+    // round 53).
+    final trimmedAway = <String, List<CutRange>>{};
+    // Transcripts read for the export, reused to check drafts so nothing
+    // is read twice (Codex review round 56). Absent when the read failed.
+    // Kept only for sessions a saved draft used, so an export without
+    // drafts holds no more in memory than before (Codex review round 57).
+    final readTranscripts = <String, List<TranscriptDocument>>{};
+    final draftSessions = request.content.text
+        ? await _draftSessionIds(conference.id)
+        : const <String>{};
+    // Segments a trimmed copy replaces, whose speech must end inside the
+    // recording to be exported (Codex review round 54).
+    final trimmedSegments = <String, Set<String>>{};
     final activityDocs = <(ExportedActivity, int)>[];
     var privateNotes = 0;
     var skipped = 0;
@@ -571,6 +618,28 @@ class ExportService {
             CutRangeMath.mergeOverlappingCutRanges(activeCuts),
           )) {
             trims[change.segment.id] = change;
+            if (!change.dropped) {
+              (trimmedSegments[a.id] ??= {}).add(change.segment.id);
+            }
+            var at = 0;
+            for (final piece in [
+              ...change.keep,
+              TimeRange(change.segmentDurationMs, change.segmentDurationMs),
+            ]) {
+              if (piece.startMs > at) {
+                (trimmedAway[a.id] ??= []).add(
+                  CutRange(
+                    id: 'trimmed-away',
+                    activityId: a.id,
+                    startOffsetMs: change.segmentStartMs + at,
+                    endOffsetMs: change.segmentStartMs + piece.startMs,
+                    createdAt: now,
+                    updatedAt: now,
+                  ),
+                );
+              }
+              at = piece.endMs;
+            }
           }
           final nonM4aTrims = trims.values.where((change) {
             final ext = _ext(change.segment.filePath, '.m4a').toLowerCase();
@@ -756,7 +825,11 @@ class ExportService {
           cuts: activeCuts,
           files: files,
           audioMode: mode,
-          documents: await _savedTranscripts(store, a.id),
+          documents: await _savedTranscripts(
+            store,
+            a.id,
+            into: draftSessions.contains(a.id) ? readTranscripts : null,
+          ),
         );
       }
 
@@ -794,6 +867,22 @@ class ExportService {
       activities: exported,
       privateActivitiesExcluded: privateExcluded,
       privateNotesExcluded: privateNotes,
+      writingDrafts: request.content.text && writingStore != null
+          ? await _writingDrafts(
+              conference.id,
+              chosen: {for (final (_, a) in chosen) a.id},
+              privateIds: {
+                for (final a in all)
+                  if (a.isPrivate) a.id,
+              },
+              includePrivate: request.includePrivate,
+              activities: {for (final a in all) a.id: a},
+              transcripts: store,
+              trimmedAway: trimmedAway,
+              trimmedSegments: trimmedSegments,
+              readTranscripts: readTranscripts,
+            )
+          : const [],
     );
     // Contributor files for each activity go after its own files.
     if (request.content.text) {
@@ -990,15 +1079,174 @@ class ExportService {
     }
   }
 
+  /// Saved drafts whose sessions are all in [chosen], the activities this
+  /// export holds. Private activities are only chosen when private items
+  /// are included, so a briefing written from one follows that choice; the
+  /// public kinds are never exported with a private session, matching the
+  /// writing screen, which hides them. A draft that cannot be read is left
+  /// out rather than stopping the export.
+  Future<List<ExportedWritingDraft>> _writingDrafts(
+    String conferenceId, {
+    required Set<String> chosen,
+    required Set<String> privateIds,
+    required bool includePrivate,
+    required Map<String, Activity> activities,
+    required TranscriptStore? transcripts,
+    Map<String, List<CutRange>> trimmedAway = const {},
+    Map<String, Set<String>> trimmedSegments = const {},
+    Map<String, List<TranscriptDocument>> readTranscripts = const {},
+  }) async {
+    final WritingStore store;
+    try {
+      store = await writingStore!();
+    } on Object {
+      return const [];
+    }
+    SummaryStore? summaries;
+    try {
+      summaries = await summaryStore?.call();
+    } on Object {
+      summaries = null;
+    }
+    // Whether a public session's current summary holds, or may hold,
+    // private notes; one that cannot be read counts as private, as does
+    // every session when summaries cannot be checked (Codex review round
+    // 31, matching the writing screen).
+    // A draft is exported only when, for every session it used, the
+    // material its summary was made from (recorded in the draft) is what
+    // the session holds now: speech cut since cannot come back through
+    // `writing/` (Codex review rounds 33 and 34). Fingerprints, not times,
+    // so a clock change cannot fool it.
+    // The export's own reads are reused; a session it could not read is
+    // tried once more on its own, and failing makes its drafts unknown
+    // (Codex review rounds 44 and 56).
+    final Future<List<TranscriptDocument>> Function(String)? lookup =
+        transcripts == null
+        ? null
+        : (id) async =>
+              readTranscripts[id] ??
+              await transcripts.listDocuments(activityId: id);
+    final currentChecks = <String, Future<String?>>{};
+    Future<String?> currentFingerprint(String id) =>
+        currentChecks[id] ??= () async {
+          final activity = activities[id];
+          if (lookup == null || activity == null) return null;
+          try {
+            return (await currentSessionMaterial(
+              activity,
+              media: media,
+              cuts: cuts,
+              transcripts: lookup,
+              alsoRemoved: trimmedAway[id] ?? const [],
+              wholeSpansOnly: trimmedSegments[id] ?? const {},
+            )).fingerprint;
+          } on Object {
+            return null;
+          }
+        }();
+
+    final noteChecks = <String, bool>{};
+    Future<bool> privateNotes(String id) async {
+      if (noteChecks[id] case final known?) return known;
+      bool result;
+      if (summaries == null) {
+        result = true;
+      } else {
+        try {
+          final summary = await summaries.load(id);
+          if (summary == null) {
+            result = false;
+          } else if (summary.hasPrivateNotes != null) {
+            result = summary.hasPrivateNotes!;
+          } else {
+            // Saved before privacy was recorded: judged against the
+            // session's material as the writing screen does, before any
+            // export trimming (Codex review round 60).
+            final activity = activities[id];
+            result = summary.mayHavePrivateNotesNow(
+              lookup == null || activity == null
+                  ? null
+                  : await currentSessionMaterial(
+                      activity,
+                      media: media,
+                      cuts: cuts,
+                      transcripts: lookup,
+                    ),
+            );
+          }
+        } on Object {
+          result = true;
+        }
+      }
+      return noteChecks[id] = result;
+    }
+
+    final drafts = <ExportedWritingDraft>[];
+    for (final kind in WritingKind.values) {
+      WritingDraft? draft;
+      try {
+        draft = await store.load(conferenceId, kind);
+      } on Object {
+        continue;
+      }
+      if (draft == null || !draft.sessionIds.every(chosen.contains)) continue;
+      final recorded = draft.materialFingerprints;
+      var current = recorded != null;
+      for (final id in draft.sessionIds) {
+        if (!current) break;
+        final now = await currentFingerprint(id);
+        current = now != null && now == recorded![id];
+      }
+      if (!current) continue;
+      // Private sessions, and public ones whose summaries held private
+      // thoughts or reflections, as recorded in the draft; a draft from
+      // before that record counts as private (Codex review round 29).
+      var usesPrivate =
+          draft.sessionIds.any(privateIds.contains) || draft.mayUsePrivate;
+      for (final id in draft.sessionIds) {
+        if (usesPrivate) break;
+        usesPrivate = await privateNotes(id);
+      }
+      if (usesPrivate && (!kind.allowsPrivate || !includePrivate)) continue;
+      drafts.add(ExportedWritingDraft(draft, usesPrivate: usesPrivate));
+    }
+    return drafts;
+  }
+
   /// The activity's readable saved transcripts. One that cannot be read
   /// is left out rather than stopping the export; the transcript screen
   /// reports it (FR-TRN-08).
+  /// The sessions the conference's saved drafts used; empty when there are
+  /// none or they cannot be read (the drafts are then checked or skipped
+  /// later as usual).
+  Future<Set<String>> _draftSessionIds(String conferenceId) async {
+    final ids = <String>{};
+    final open = writingStore;
+    if (open == null) return ids;
+    try {
+      final store = await open();
+      for (final kind in WritingKind.values) {
+        try {
+          ids.addAll((await store.load(conferenceId, kind))?.sessionIds ?? []);
+        } on Object {
+          // Unreadable: left out of the export later.
+        }
+      }
+    } on Object {
+      // No drafts to export.
+    }
+    return ids;
+  }
+
   Future<List<TranscriptDocument>> _savedTranscripts(
     TranscriptStore store,
-    String activityId,
-  ) async {
+    String activityId, {
+    Map<String, List<TranscriptDocument>>? into,
+  }) async {
     try {
-      return await store.listDocuments(activityId: activityId);
+      final documents = await store.listDocuments(activityId: activityId);
+      into?[activityId] = documents;
+      return documents;
     } on FileSystemException {
       return const [];
     } on ArgumentError {

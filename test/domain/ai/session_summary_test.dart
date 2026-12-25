@@ -9,6 +9,7 @@ import 'package:attenlume/domain/ai/summary_prompt.dart';
 import 'package:attenlume/domain/ai/summary_quality.dart';
 import 'package:attenlume/domain/ai/text_generation_engine.dart';
 import 'package:attenlume/domain/models/media.dart';
+import 'package:attenlume/domain/services/private_notes.dart';
 import 'package:attenlume/domain/services/session_summariser.dart';
 import 'package:attenlume/domain/transcription/transcript.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +50,114 @@ CutRange _cut(int fromMs, int toMs, {DateTime? deletedAt}) => CutRange(
 
 void main() {
   group('P3-02 session material is grounded in this session only', () {
+    test('P3-03 material and summaries record private thoughts and '
+        'reflections (Codex review round 29)', () async {
+      SessionMaterial build({
+        List<MaterialBookmark> bookmarks = const [],
+        String? notes,
+      }) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        bookmarks: bookmarks,
+        notesMd: notes,
+      );
+      expect(build(notes: 'Public note.').hasPrivateNotes, isFalse);
+      expect(
+        build(
+          bookmarks: [(offsetMs: 0, label: 'Private thought', note: 'mine')],
+        ).hasPrivateNotes,
+        isTrue,
+      );
+      expect(
+        build(notes: formatQuickThought('Secret view.', isPrivate: true))
+            .hasPrivateNotes,
+        isTrue,
+      );
+      expect(
+        build(notes: formatQuickThought('Shared view.', isPrivate: false))
+            .hasPrivateNotes,
+        isFalse,
+      );
+
+      final summary =
+          await SessionSummariser(
+            engine: FakeTextGenerationEngine(
+              respond: (_) => 'SUMMARY: Welcome.\nPOINT [00:00]: Welcome.',
+            ),
+            clock: () => DateTime.utc(2026, 11, 3, 9),
+          ).summarise(
+            build(notes: formatQuickThought('Secret view.', isPrivate: true)),
+            activityId: 'a1',
+          );
+      expect(summary.hasPrivateNotes, isTrue);
+      final again = SessionSummary.fromJson(summary.toJson());
+      expect(again.hasPrivateNotes, isTrue);
+      // A summary saved before this was recorded is not known to be clean.
+      final old = SessionSummary.fromJson(
+        summary.toJson()..remove('hasPrivateNotes'),
+      );
+      expect(old.hasPrivateNotes, isNull);
+      expect(old.mayHavePrivateNotes, isTrue);
+    });
+
+    test('P3-03 a summary saved before privacy was recorded is cleared only '
+        'when its material is unchanged and holds no private notes (Codex '
+        'review round 60)', () {
+      SessionMaterial build(String notes) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        notesMd: notes,
+      );
+      final plain = build('Public note.');
+      final private = build('$privateReflectionMarker My view.');
+      SessionSummary legacy(String fingerprint) => SessionSummary(
+        activityId: 'a1',
+        modelId: 'gemma',
+        createdAt: DateTime.utc(2026, 12, 1),
+        materialFingerprint: fingerprint,
+        summary: 'Text.',
+        points: const [],
+      );
+      expect(legacy(plain.fingerprint).mayHavePrivateNotesNow(plain), isFalse);
+      // Changed since, private now, or not readable: still may be private.
+      expect(legacy('older').mayHavePrivateNotesNow(plain), isTrue);
+      expect(
+        legacy(private.fingerprint).mayHavePrivateNotesNow(private),
+        isTrue,
+      );
+      expect(legacy(plain.fingerprint).mayHavePrivateNotesNow(null), isTrue);
+      // A recorded answer is kept as it is.
+      final recorded = legacy(plain.fingerprint).withPrivateNotes(true);
+      expect(recorded.hasPrivateNotes, isTrue);
+      expect(recorded.mayHavePrivateNotesNow(plain), isTrue);
+    });
+
+    test('P3-03 a change to private-note status alone changes the '
+        'fingerprint (Codex review round 36)', () {
+      SessionMaterial build(String notes) => SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([(0, 'Welcome.')]),
+        ],
+        notesMd: notes,
+      );
+      // A mistyped marker (two spaces) is not private; fixing it is. The
+      // lines read the same after whitespace is tidied.
+      final typo = build('**[Private  reflection]** My view.');
+      final fixed = build('$privateReflectionMarker My view.');
+      expect(typo.hasPrivateNotes, isFalse);
+      expect(fixed.hasPrivateNotes, isTrue);
+      expect(
+        typo.lines.map((l) => l.render()),
+        fixed.lines.map((l) => l.render()),
+      );
+      expect(typo.fingerprint, isNot(fixed.fingerprint));
+    });
+
     test('P3-02 speech, bookmarks and notes in timeline order', () {
       final material = SessionMaterial.build(
         title: 'Samlytics Conference 2026 keynote',
@@ -90,6 +199,64 @@ void main() {
         ],
       );
       expect(material.lines.map((l) => l.text), ['Hello', 'kept']);
+    });
+
+    test('P3-03 speech a cut only touches is left out, as in exported '
+        'transcripts (Codex review round 41)', () {
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [
+          _doc([
+            (0, 'touched at the start'),
+            (10, 'next to the cut'),
+            (20, 'kept'),
+          ]),
+        ],
+        // 0 to 2 seconds cuts the start of the first span (0 to 5 s) but
+        // not its middle; 5 to 10 seconds ends where the second begins.
+        cuts: [_cut(0, 2000), _cut(5000, 10000)],
+      );
+      expect(material.lines.map((l) => l.text), ['next to the cut', 'kept']);
+    });
+
+    test('P3-03 a transcript of a recording no longer in the session is '
+        'left out, as in exports (Codex review round 44)', () {
+      final kept = _doc([(0, 'Still here.')]);
+      final obsolete = _doc([(0, 'Trimmed away.')], segmentId: 'old');
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [kept, obsolete],
+        segments: {'s1': (startMs: 0, durationMs: 0)},
+      );
+      expect(material.lines.map((l) => l.text), ['Still here.']);
+      // Without the session's recordings every transcript is used.
+      expect(
+        SessionMaterial.build(
+          title: 'Talk',
+          transcripts: [kept, obsolete],
+        ).lines,
+        hasLength(2),
+      );
+    });
+
+    test('P3-03 speech is placed from where its recording starts now, and '
+        'lines past a shortened recording are left out, as in exports (Codex '
+        'review round 46)', () {
+      // The transcript was saved with the recording at 2 minutes; after a
+      // trim it starts at 1 minute and lasts 20 seconds.
+      final stale = _doc([
+        (0, 'At the start.'),
+        (10, 'Inside the cut.'),
+        (30, 'Trimmed off.'),
+      ], offset: const Duration(minutes: 2));
+      final material = SessionMaterial.build(
+        title: 'Talk',
+        transcripts: [stale],
+        // A cut at 1:10 to 1:12 on the timeline as it is now.
+        cuts: [_cut(70000, 72000)],
+        segments: {'s1': (startMs: 60000, durationMs: 20000)},
+      );
+      expect(material.lines.map((l) => l.render()), ['[01:00] At the start.']);
     });
 
     test('P3-02 control characters and blank speech are removed', () {

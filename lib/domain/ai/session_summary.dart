@@ -1,4 +1,5 @@
 import '../transcription/transcript.dart' show validateTranscriptId;
+import 'session_material.dart';
 
 /// A key point or follow-up, linked to the moment in the recording that
 /// supports it (ADR-076 item 5).
@@ -41,6 +42,7 @@ class SessionSummary {
     List<String> questions = const [],
     this.chunkCount = 1,
     this.leftOut = 0,
+    this.hasPrivateNotes,
   }) : activityId = validateTranscriptId(activityId),
        createdAt = createdAt.toUtc(),
        points = List.unmodifiable(points),
@@ -68,6 +70,39 @@ class SessionSummary {
   /// session and were therefore dropped.
   final int leftOut;
 
+  /// Whether the material held private thoughts or reflections
+  /// ([SessionMaterial.hasPrivateNotes]). Null for a summary saved before
+  /// this was recorded, so it is not known.
+  final bool? hasPrivateNotes;
+
+  /// True unless the summary is known to hold no private notes.
+  bool get mayHavePrivateNotes => hasPrivateNotes != false;
+
+  /// As [mayHavePrivateNotes], judged against the session's [current]
+  /// material. A summary saved before privacy was recorded holds none when
+  /// its material is unchanged (same fingerprint, which covers every note
+  /// and bookmark) and holds no private notes now (Codex review round 60).
+  bool mayHavePrivateNotesNow(SessionMaterial? current) =>
+      hasPrivateNotes ??
+      !(current != null &&
+          !current.hasPrivateNotes &&
+          current.fingerprint == materialFingerprint);
+
+  /// This summary with its private-notes record settled to [value].
+  SessionSummary withPrivateNotes(bool value) => SessionSummary(
+    activityId: activityId,
+    modelId: modelId,
+    createdAt: createdAt,
+    materialFingerprint: materialFingerprint,
+    summary: summary,
+    points: points,
+    followUps: followUps,
+    questions: questions,
+    chunkCount: chunkCount,
+    leftOut: leftOut,
+    hasPrivateNotes: value,
+  );
+
   Map<String, Object?> toJson() => {
     'version': 1,
     'activityId': activityId,
@@ -80,6 +115,7 @@ class SessionSummary {
     'questions': questions,
     'chunkCount': chunkCount,
     'leftOut': leftOut,
+    'hasPrivateNotes': ?hasPrivateNotes,
   };
 
   factory SessionSummary.fromJson(Map<String, dynamic> json) {
@@ -94,6 +130,7 @@ class SessionSummary {
         json['questions'] is! List ||
         json['chunkCount'] is! int ||
         json['leftOut'] is! int ||
+        (json['hasPrivateNotes'] != null && json['hasPrivateNotes'] is! bool) ||
         (json['questions'] as List).any((q) => q is! String)) {
       throw const FormatException('Invalid summary fields or version');
     }
@@ -110,6 +147,7 @@ class SessionSummary {
       questions: List<String>.from(json['questions'] as List),
       chunkCount: json['chunkCount'] as int,
       leftOut: json['leftOut'] as int,
+      hasPrivateNotes: json['hasPrivateNotes'] as bool?,
     );
   }
 }

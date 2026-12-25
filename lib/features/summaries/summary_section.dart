@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -27,6 +28,7 @@ class SummarySection extends ConsumerStatefulWidget {
     required this.canPlay,
     required this.onPlayFrom,
     required this.onOpenTranscription,
+    this.segments,
   });
 
   final String activityId;
@@ -39,6 +41,10 @@ class SummarySection extends ConsumerStatefulWidget {
 
   /// Opens the transcription screen; the summary reloads on return.
   final Future<void> Function() onOpenTranscription;
+
+  /// The session's recordings now; transcripts of others are left out, as
+  /// in writing and exports. Null keeps every transcript.
+  final Map<String, MaterialSegment>? segments;
 
   @override
   ConsumerState<SummarySection> createState() => _SummarySectionState();
@@ -75,7 +81,10 @@ class _SummarySectionState extends ConsumerState<SummarySection> {
     super.didUpdateWidget(old);
     if (old.notesMd != widget.notesMd ||
         old.bookmarks != widget.bookmarks ||
-        old.cuts != widget.cuts) {
+        old.cuts != widget.cuts ||
+        // A recording removed, trimmed or moved changes which speech is
+        // used and where (Codex review round 52).
+        !mapEquals(old.segments, widget.segments)) {
       unawaited(_load());
     }
   }
@@ -97,6 +106,7 @@ class _SummarySectionState extends ConsumerState<SummarySection> {
       bookmarks: widget.bookmarks,
       notesMd: widget.notesMd,
       cuts: widget.cuts,
+      segments: widget.segments,
     );
     SessionSummary? saved;
     var unreadable = false;
