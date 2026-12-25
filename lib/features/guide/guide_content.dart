@@ -53,6 +53,7 @@ const quickGuide = QuickGuide(
             'An activity is anything you capture: a keynote, panel, workshop, conversation or your own reflection.',
             'Tap Start activity, add a title if you like, then choose its type.',
             'Quick start buttons create a Session, Conversation, Exhibit or Reflection in one tap.',
+            'In a conversation with a follow-up action, tap Remind me for a notification later. Follow-ups on the conference home lists what is still to do. On Windows, reminders show only in that list.',
             'Recorded audio elsewhere? Tap Import audio to copy an .mp3, .m4a, .wav or .aac file into the activity for playback, transcription and summaries.',
           ],
         ),
@@ -132,6 +133,7 @@ const quickGuide = QuickGuide(
             'Tap the export button at the top of a conference.',
             'Choose the whole conference, one day or chosen activities, and what to include. On a phone, ZIP is one file you can share.',
             'Private items stay out unless you switch them on. Attenlume asks you to check before every export.',
+            'Exports with notes also include your saved Write up drafts, when every session a draft used is in the export.',
           ],
         ),
         GuideStep(
@@ -180,6 +182,7 @@ const quickGuide = QuickGuide(
             'Attenlume asks you to confirm with the download size and advises using Wi-Fi. Free storage is checked first (model size plus 1 GB safety margin).',
             'Progress is shown with a Cancel option. Once installed and verified with its SHA-256 checksum, Delete model removes the downloaded file. Nothing you record is sent to an online AI service.',
             'Open Summary instructions to change how future summaries are written. Save uses the model token limit; Reset to default restores the recommended instructions.',
+            'Once sessions have summaries, tap Write up on a conference for a briefing note, LinkedIn post, presentation outline or blog draft. Edit and copy it yourself: nothing is posted. Only the briefing uses private sessions, so keep it internal.',
           ],
         ),
         GuideStep(
