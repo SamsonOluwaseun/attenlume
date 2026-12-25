@@ -143,6 +143,10 @@ String buildActivityJson({
     'status': activity.status.key,
     'recording_permission_status': activity.recordingPermissionStatus.key,
     'is_private': activity.isPrivate,
+    'follow_up_reminder_utc': activity.followUpReminderUtc
+        ?.toUtc()
+        .toIso8601String(),
+    'follow_up_done': activity.followUpDone,
     'timezone': timezone,
     'planned_start_utc': activity.plannedStart?.toUtc().toIso8601String(),
     'actual_start_utc': activity.actualStart?.toUtc().toIso8601String(),

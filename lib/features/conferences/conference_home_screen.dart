@@ -12,6 +12,7 @@ import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
 import '../../domain/models/planned_session.dart';
 import '../../domain/services/agenda_template.dart';
+import '../../domain/services/follow_up_reminder.dart';
 import '../../presentation/components/activity_card.dart';
 import '../../presentation/components/attenlume_button.dart';
 import '../../shared/utilities/date_formatters.dart';
@@ -24,10 +25,12 @@ import '../capture/recording_banner.dart';
 import '../capture/recording_screen.dart';
 import '../export/export_sheet.dart';
 import '../playback_review/review_screen.dart' show openReview;
+import '../reminders/follow_up_reminder_providers.dart';
 import '../storage_manager/storage_manager_screen.dart';
 import 'activity_detail_sheet.dart';
 import 'conference_delete_dialog.dart';
 import 'conference_wizard_screen.dart';
+import 'follow_ups_section.dart';
 import 'start_activity_sheet.dart';
 
 /// Conference Home landing screen (FR-ACT-01, FR-ACT-02, FR-ACT-03).
@@ -40,6 +43,7 @@ class ConferenceHomeScreen extends ConsumerStatefulWidget {
     super.key,
     required this.conferenceId,
     this.openRecorder,
+    this.initialActivityId,
   });
 
   final String conferenceId;
@@ -48,6 +52,10 @@ class ConferenceHomeScreen extends ConsumerStatefulWidget {
   /// Tests replace it to avoid the capture platform.
   final Future<void> Function(BuildContext context, Activity activity)?
   openRecorder;
+
+  /// Opens this activity's detail sheet once loaded (e.g. from a follow-up
+  /// reminder notification tap) [P3-05, FR-ACT-08].
+  final String? initialActivityId;
 
   @override
   ConsumerState<ConferenceHomeScreen> createState() =>
@@ -62,12 +70,19 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
   List<ActivitySummary> _activities = [];
   List<PlannedSession> _planned = [];
   bool _isLoading = true;
+  bool _openedInitialActivity = false;
   Timer? _agendaTimer;
+  late final ValueNotifier<int> _followUpChanges;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // A screen opened from a reminder notification on top of this one may
+    // have changed follow-ups; reload when it closes (Codex review round
+    // 15).
+    _followUpChanges = ref.read(followUpChangesProvider)
+      ..addListener(_onFollowUpChanges);
     _agendaTimer = Timer.periodic(
       const Duration(minutes: 1),
       (_) => _refreshAgendaClock(),
@@ -83,11 +98,20 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshAgendaClock();
+    if (state == AppLifecycleState.resumed) {
+      _refreshAgendaClock();
+      ref.invalidate(followUpTimezoneProvider);
+      ref.invalidate(followUpNotificationPermissionProvider);
+    }
+  }
+
+  void _onFollowUpChanges() {
+    if (mounted) unawaited(_loadConference());
   }
 
   @override
   void dispose() {
+    _followUpChanges.removeListener(_onFollowUpChanges);
     _agendaTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -96,10 +120,12 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
   Future<void> _loadConference() async {
     final confRepo = ref.read(conferenceRepositoryProvider);
     final actRepo = ref.read(activityRepositoryProvider);
+    final plannedRepo = ref.read(plannedSessionRepositoryProvider);
 
     final conf = await confRepo.get(widget.conferenceId);
+    if (!mounted) return;
     if (conf == null) {
-      if (mounted) leaveDeletedConference(context);
+      leaveDeletedConference(context);
       return;
     }
 
@@ -108,19 +134,29 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
     final activities = await actRepo.listSummariesForConference(
       widget.conferenceId,
     );
-    final planned = await ref
-        .read(plannedSessionRepositoryProvider)
-        .listFor(widget.conferenceId);
+    final planned = await plannedRepo.listFor(widget.conferenceId);
+    if (!mounted) return;
 
-    if (mounted) {
-      setState(() {
-        _conference = conf;
-        _goals = goals;
-        _stats = stats;
-        _activities = activities;
-        _planned = planned;
-        _isLoading = false;
-      });
+    setState(() {
+      _conference = conf;
+      _goals = goals;
+      _stats = stats;
+      _activities = activities;
+      _planned = planned;
+      _isLoading = false;
+    });
+    final initialId = widget.initialActivityId;
+    if (initialId != null && !_openedInitialActivity) {
+      _openedInitialActivity = true;
+      final match = activities.cast<ActivitySummary?>().firstWhere(
+        (s) => s?.activity.id == initialId,
+        orElse: () => null,
+      );
+      if (match != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _openActivityDetails(match);
+        });
+      }
     }
   }
 
@@ -159,14 +195,27 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
     final conf = _conference;
     if (conf == null) return;
     final repo = ref.read(conferenceRepositoryProvider);
+    // Read before awaiting, so leaving the screen mid-change cannot skip
+    // the reminder update (Codex review round 19).
+    final reminders = ref.read(followUpReminderCoordinatorProvider);
 
     if (conf.isArchived) {
       await repo.unarchive(conf.id);
+      try {
+        await reminders.onConferenceRestored(conf.id);
+      } on Object {
+        // Never block unarchiving on notification rescheduling.
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Conference unarchived')));
     } else {
       await repo.archive(conf.id);
+      try {
+        await reminders.onConferenceArchived(conf.id);
+      } on Object {
+        // Never block archiving on notification cancellation.
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Conference archived')));
@@ -356,6 +405,13 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('Activity deleted')));
     }
+  }
+
+  Future<void> _markFollowUpDone(ActivitySummary summary) async {
+    await ref
+        .read(followUpReminderCoordinatorProvider)
+        .markDone(summary.activity.id, done: true);
+    if (mounted) await _loadConference();
   }
 
   Future<void> _openStorageManager() async {
@@ -727,6 +783,40 @@ class _ConferenceHomeScreenState extends ConsumerState<ConferenceHomeScreen>
                       onClear: _clearAgenda,
                       onStart: (s) => _openStartActivitySheet(from: s),
                       onDownloadTemplate: _downloadAgendaTemplate,
+                    ),
+
+                    // Pending follow-ups (P3-05, FR-ACT-08)
+                    Builder(
+                      builder: (context) {
+                        final nowUtc = ref.read(followUpClockProvider)();
+                        final pending = sortPendingFollowUps(
+                          _activities,
+                          nowUtc,
+                        );
+                        if (pending.isEmpty) return const SizedBox.shrink();
+                        final reminderTz =
+                            ref.watch(followUpTimezoneProvider).asData?.value ??
+                            conf.timezone;
+                        final notificationsOff =
+                            ref
+                                .watch(followUpNotificationPermissionProvider)
+                                .asData
+                                ?.value ==
+                            false;
+                        return Padding(
+                          padding: const EdgeInsets.only(
+                            top: TokenSpace.space4,
+                          ),
+                          child: FollowUpsSection(
+                            items: pending,
+                            nowUtc: nowUtc,
+                            timezone: reminderTz,
+                            notificationsOff: notificationsOff,
+                            onOpen: _openActivityDetails,
+                            onMarkDone: _markFollowUpDone,
+                          ),
+                        );
+                      },
                     ),
 
                     const SizedBox(height: TokenSpace.space4),

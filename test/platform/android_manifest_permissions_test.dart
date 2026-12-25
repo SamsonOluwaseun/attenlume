@@ -66,4 +66,30 @@ void main() {
       );
     },
   );
+
+  test('P3-05 FR-ACT-08 AndroidManifest.xml uses boot receiver and no exact alarm permissions', () {
+    final manifestFile = File('android/app/src/main/AndroidManifest.xml');
+    final content = manifestFile.readAsStringSync();
+
+    expect(
+      content,
+      contains(
+        '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
+      ),
+    );
+    expect(
+      content,
+      contains(
+        'com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver',
+      ),
+    );
+    expect(
+      content,
+      contains(
+        'com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver',
+      ),
+    );
+    expect(content, isNot(contains('SCHEDULE_EXACT_ALARM')));
+    expect(content, isNot(contains('USE_EXACT_ALARM')));
+  });
 }

@@ -119,6 +119,8 @@ class Activities extends Table with Timestamps {
   TextColumn get contactName => text().nullable()();
   TextColumn get contactDetails => text().nullable()();
   TextColumn get followUpText => text().nullable()();
+  DateTimeColumn get followUpReminderUtc => dateTime().nullable()();
+  BoolColumn get followUpDone => boolean().withDefault(const Constant(false))();
 
   @override
   Set<Column<Object>> get primaryKey => {id};

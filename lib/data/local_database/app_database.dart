@@ -23,6 +23,7 @@ part 'app_database.g.dart';
 /// - v1 (P0-02): `app_settings`.
 /// - v2 (P0-09): the Phase 1 tables of section 9.4 and built-in types.
 /// - v3 (P2-07): `planned_sessions`, the imported agenda (ADR-082).
+/// - v4 (P3-05): follow-up reminder columns on `activities`.
 @DriftDatabase(
   tables: [
     AppSettings,
@@ -51,7 +52,7 @@ class AppDatabase extends _$AppDatabase {
   );
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -73,6 +74,14 @@ class AppDatabase extends _$AppDatabase {
         // The imported agenda (P2-07, ADR-082). Nothing existing changes.
         await _createIfMissing(m, schema.plannedSessions);
         await _createIfMissing(m, schema.plannedSessionsConference);
+      },
+      from3To4: (m, schema) async {
+        // Follow-up reminders on activities (P3-05, FR-ACT-08).
+        await m.addColumn(
+          schema.activities,
+          schema.activities.followUpReminderUtc,
+        );
+        await m.addColumn(schema.activities, schema.activities.followUpDone);
       },
     ),
     beforeOpen: (details) async {

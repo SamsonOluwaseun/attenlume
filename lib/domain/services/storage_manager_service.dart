@@ -43,6 +43,7 @@ class StorageManagerService {
     this.exportRunning = _never,
     this.deleteFile = _deleteFile,
     this.heldActivityId = _noneHeld,
+    this.onActivitiesDeleted,
   });
 
   final ConferenceRepository conferences;
@@ -76,6 +77,11 @@ class StorageManagerService {
   /// The activity the recorder holds (recording, paused, interrupted or
   /// waiting to resume), or null when it is free.
   final String? Function() heldActivityId;
+
+  /// Called after activity rows are removed so follow-up reminders can be
+  /// cancelled (P3-05, FR-ACT-08).
+  final Future<void> Function(Iterable<String> activityIds)?
+  onActivitiesDeleted;
 
   static String? _noneHeld() => null;
 
@@ -432,34 +438,50 @@ class StorageManagerService {
     bool stays(String rel) => exists(rel) && !plan.elsewhere.contains(rel);
     var activitiesDeleted = 0;
     var activitiesKept = 0;
-    for (final a in plan.activities) {
-      final rows = plan.rows[a.id]!;
-      final keep =
-          rows.segments.any((sg) => stays(sg.filePath)) ||
-          rows.photos.any((ph) => stays(ph.filePath));
-      if (keep) {
-        activitiesKept++;
-        await media.deleteSegments(
-          rows.segments.where((sg) => !exists(sg.filePath)).map((sg) => sg.id),
+    final deletedActivityIds = <String>[];
+    try {
+      for (final a in plan.activities) {
+        final rows = plan.rows[a.id]!;
+        final keep =
+            rows.segments.any((sg) => stays(sg.filePath)) ||
+            rows.photos.any((ph) => stays(ph.filePath));
+        if (keep) {
+          activitiesKept++;
+          await media.deleteSegments(
+            rows.segments
+                .where((sg) => !exists(sg.filePath))
+                .map((sg) => sg.id),
+          );
+          await media.deletePhotos(
+            rows.photos.where((ph) => !exists(ph.filePath)).map((ph) => ph.id),
+          );
+          continue;
+        }
+        await activities.delete(a.id);
+        deletedActivityIds.add(a.id);
+        activitiesDeleted++;
+        _removeEmptyFolders(
+          Directory(
+            p.join(root.path, MediaPaths.activityFolder(conferenceId, a.id)),
+          ),
         );
-        await media.deletePhotos(
-          rows.photos.where((ph) => !exists(ph.filePath)).map((ph) => ph.id),
-        );
-        continue;
       }
-      await activities.delete(a.id);
-      activitiesDeleted++;
-      _removeEmptyFolders(
-        Directory(
-          p.join(root.path, MediaPaths.activityFolder(conferenceId, a.id)),
-        ),
-      );
-    }
-    if (activityId == null && activitiesKept == 0) {
-      await conferences.delete(conferenceId);
-      _removeEmptyFolders(
-        Directory(p.join(root.path, MediaPaths.conferenceFolder(conferenceId))),
-      );
+      if (activityId == null && activitiesKept == 0) {
+        await conferences.delete(conferenceId);
+        _removeEmptyFolders(
+          Directory(
+            p.join(root.path, MediaPaths.conferenceFolder(conferenceId)),
+          ),
+        );
+      }
+    } finally {
+      if (deletedActivityIds.isNotEmpty) {
+        try {
+          await onActivitiesDeleted?.call(deletedActivityIds);
+        } on Object {
+          // Never fail storage cleanup if cancelling notifications throws.
+        }
+      }
     }
     return DeleteLocalResult(
       filesDeleted: deleted,

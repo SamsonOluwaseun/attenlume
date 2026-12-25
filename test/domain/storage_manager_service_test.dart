@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:attenlume/data/filesystem/media_paths.dart';
 import 'package:attenlume/data/local_database/app_database.dart';
+import 'package:attenlume/data/repositories/activity_repository.dart';
 import 'package:attenlume/domain/models/enums.dart';
 import 'package:attenlume/domain/models/storage_breakdown.dart';
 import 'package:attenlume/domain/services/capture_settings.dart';
@@ -25,6 +26,20 @@ class FixedFreeSpace implements FreeSpaceProbe {
   @override
   Future<FreeSpace?> query(String path) async =>
       const FreeSpace(availableBytes: 50 << 30, totalBytes: 128 << 30);
+}
+
+class _FailingDeleteActivityRepository extends ActivityRepository {
+  _FailingDeleteActivityRepository(super.db, {required this.failOnId});
+
+  final String failOnId;
+
+  @override
+  Future<void> delete(String id) async {
+    if (id == failOnId) {
+      throw StateError('Simulated delete failure for $id');
+    }
+    await super.delete(id);
+  }
 }
 
 /// The scope an export of the whole conference stores (ADR-040).
@@ -1240,6 +1255,91 @@ void main() {
       expect(res.activitiesDeleted, 1);
       expect(MediaPaths.resolve(root, rel).existsSync(), isFalse);
       expect(await t.conferences.get(conf.id), isNull);
+    });
+
+    test('P3-05 FR-ACT-08 FR-STO-06 deleteLocalCopies cancels reminders for '
+        'activities deleted before a later deletion throws', () async {
+      final conf = await t.conference();
+      final first = await t.activity(conf.id, title: 'First');
+      final second = await t.activity(conf.id, title: 'Second');
+      await segment(first.id, MediaPaths.segment(conf.id, first.id, 1), 1000);
+      await segment(second.id, MediaPaths.segment(conf.id, second.id, 1), 1000);
+      await exported(conf.id);
+
+      final notifiedIds = <String>[];
+      final trim = PermanentTrimService(
+        activities: t.activities,
+        media: t.media,
+        cuts: t.cuts,
+        trimmer: const Mp4SampleTrimmer(),
+        mediaRoot: () async => root,
+      );
+      final failingService = StorageManagerService(
+        conferences: t.conferences,
+        activities: _FailingDeleteActivityRepository(t.db, failOnId: second.id),
+        media: t.media,
+        exports: t.exports,
+        cuts: t.cuts,
+        mediaRoot: () async => root,
+        tempRoot: () async => temp,
+        freeSpaceProbe: const FixedFreeSpace(),
+        removeOriginals: trim.removeOriginals,
+        onActivitiesDeleted: (ids) async {
+          notifiedIds.addAll(ids);
+        },
+      );
+
+      await expectLater(
+        failingService.deleteLocalCopies(conferenceId: conf.id),
+        throwsA(isA<StateError>()),
+      );
+      expect(notifiedIds, [first.id]);
+      expect(await t.activities.get(first.id), isNull);
+      expect(await t.activities.get(second.id), isNotNull);
+
+      // Callback failure must not mask the original delete exception.
+      final conf2 = await t.conference(name: 'Samlytics Conference 2026 Two');
+      final first2 = await t.activity(conf2.id, title: 'First 2');
+      final second2 = await t.activity(conf2.id, title: 'Second 2');
+      await segment(
+        first2.id,
+        MediaPaths.segment(conf2.id, first2.id, 1),
+        1000,
+      );
+      await segment(
+        second2.id,
+        MediaPaths.segment(conf2.id, second2.id, 1),
+        1000,
+      );
+      await exported(conf2.id);
+
+      final notifiedIds2 = <String>[];
+      final failingBothService = StorageManagerService(
+        conferences: t.conferences,
+        activities: _FailingDeleteActivityRepository(
+          t.db,
+          failOnId: second2.id,
+        ),
+        media: t.media,
+        exports: t.exports,
+        cuts: t.cuts,
+        mediaRoot: () async => root,
+        tempRoot: () async => temp,
+        freeSpaceProbe: const FixedFreeSpace(),
+        removeOriginals: trim.removeOriginals,
+        onActivitiesDeleted: (ids) async {
+          notifiedIds2.addAll(ids);
+          throw Exception('scheduler down');
+        },
+      );
+
+      await expectLater(
+        failingBothService.deleteLocalCopies(conferenceId: conf2.id),
+        throwsA(isA<StateError>()),
+      );
+      expect(notifiedIds2, [first2.id]);
+      expect(await t.activities.get(first2.id), isNull);
+      expect(await t.activities.get(second2.id), isNotNull);
     });
   });
 }

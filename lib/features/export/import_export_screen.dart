@@ -7,6 +7,7 @@ import '../../app/theme/tokens.dart';
 import '../../data/filesystem/export_import_source.dart';
 import '../../domain/services/export_import_service.dart';
 import '../../presentation/components/attenlume_button.dart';
+import '../reminders/follow_up_reminder_providers.dart';
 import 'export_providers.dart';
 
 /// "Import an export" (FR-EXP-11, ADR-049) [P1-23]: pick an export folder
@@ -121,6 +122,11 @@ class _ImportExportScreenState extends ConsumerState<ImportExportScreen> {
         onProgress: (p) {
           if (mounted) setState(() => _progress = p);
         },
+      );
+      unawaited(
+        ref
+            .read(followUpReminderCoordinatorProvider)
+            .onConferenceRestored(summary.conferenceId),
       );
       if (!mounted) return;
       setState(() {

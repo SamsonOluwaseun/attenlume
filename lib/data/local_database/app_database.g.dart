@@ -1845,6 +1845,32 @@ class $ActivitiesTable extends Activities
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _followUpReminderUtcMeta =
+      const VerificationMeta('followUpReminderUtc');
+  @override
+  late final GeneratedColumn<DateTime> followUpReminderUtc =
+      GeneratedColumn<DateTime>(
+        'follow_up_reminder_utc',
+        aliasedName,
+        true,
+        type: DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _followUpDoneMeta = const VerificationMeta(
+    'followUpDone',
+  );
+  @override
+  late final GeneratedColumn<bool> followUpDone = GeneratedColumn<bool>(
+    'follow_up_done',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("follow_up_done" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     createdAt,
@@ -1868,6 +1894,8 @@ class $ActivitiesTable extends Activities
     contactName,
     contactDetails,
     followUpText,
+    followUpReminderUtc,
+    followUpDone,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -2009,6 +2037,24 @@ class $ActivitiesTable extends Activities
         ),
       );
     }
+    if (data.containsKey('follow_up_reminder_utc')) {
+      context.handle(
+        _followUpReminderUtcMeta,
+        followUpReminderUtc.isAcceptableOrUnknown(
+          data['follow_up_reminder_utc']!,
+          _followUpReminderUtcMeta,
+        ),
+      );
+    }
+    if (data.containsKey('follow_up_done')) {
+      context.handle(
+        _followUpDoneMeta,
+        followUpDone.isAcceptableOrUnknown(
+          data['follow_up_done']!,
+          _followUpDoneMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -2108,6 +2154,14 @@ class $ActivitiesTable extends Activities
         DriftSqlType.string,
         data['${effectivePrefix}follow_up_text'],
       ),
+      followUpReminderUtc: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}follow_up_reminder_utc'],
+      ),
+      followUpDone: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}follow_up_done'],
+      )!,
       createdAt: attachedDatabase.typeMapping.read(
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
@@ -2166,6 +2220,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
   final Value<String?> contactName;
   final Value<String?> contactDetails;
   final Value<String?> followUpText;
+  final Value<DateTime?> followUpReminderUtc;
+  final Value<bool> followUpDone;
   final Value<int> rowid;
   const ActivitiesCompanion({
     this.createdAt = const Value.absent(),
@@ -2189,6 +2245,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
     this.contactName = const Value.absent(),
     this.contactDetails = const Value.absent(),
     this.followUpText = const Value.absent(),
+    this.followUpReminderUtc = const Value.absent(),
+    this.followUpDone = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ActivitiesCompanion.insert({
@@ -2213,6 +2271,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
     this.contactName = const Value.absent(),
     this.contactDetails = const Value.absent(),
     this.followUpText = const Value.absent(),
+    this.followUpReminderUtc = const Value.absent(),
+    this.followUpDone = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : createdAt = Value(createdAt),
        updatedAt = Value(updatedAt),
@@ -2247,6 +2307,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
     Expression<String>? contactName,
     Expression<String>? contactDetails,
     Expression<String>? followUpText,
+    Expression<DateTime>? followUpReminderUtc,
+    Expression<bool>? followUpDone,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -2273,6 +2335,9 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
       if (contactName != null) 'contact_name': contactName,
       if (contactDetails != null) 'contact_details': contactDetails,
       if (followUpText != null) 'follow_up_text': followUpText,
+      if (followUpReminderUtc != null)
+        'follow_up_reminder_utc': followUpReminderUtc,
+      if (followUpDone != null) 'follow_up_done': followUpDone,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -2299,6 +2364,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
     Value<String?>? contactName,
     Value<String?>? contactDetails,
     Value<String?>? followUpText,
+    Value<DateTime?>? followUpReminderUtc,
+    Value<bool>? followUpDone,
     Value<int>? rowid,
   }) {
     return ActivitiesCompanion(
@@ -2325,6 +2392,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
       contactName: contactName ?? this.contactName,
       contactDetails: contactDetails ?? this.contactDetails,
       followUpText: followUpText ?? this.followUpText,
+      followUpReminderUtc: followUpReminderUtc ?? this.followUpReminderUtc,
+      followUpDone: followUpDone ?? this.followUpDone,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -2409,6 +2478,14 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
     if (followUpText.present) {
       map['follow_up_text'] = Variable<String>(followUpText.value);
     }
+    if (followUpReminderUtc.present) {
+      map['follow_up_reminder_utc'] = Variable<DateTime>(
+        followUpReminderUtc.value,
+      );
+    }
+    if (followUpDone.present) {
+      map['follow_up_done'] = Variable<bool>(followUpDone.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -2439,6 +2516,8 @@ class ActivitiesCompanion extends UpdateCompanion<Activity> {
           ..write('contactName: $contactName, ')
           ..write('contactDetails: $contactDetails, ')
           ..write('followUpText: $followUpText, ')
+          ..write('followUpReminderUtc: $followUpReminderUtc, ')
+          ..write('followUpDone: $followUpDone, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -8035,6 +8114,8 @@ typedef $$ActivitiesTableCreateCompanionBuilder = ActivitiesCompanion Function({
   Value<String?> contactName,
   Value<String?> contactDetails,
   Value<String?> followUpText,
+  Value<DateTime?> followUpReminderUtc,
+  Value<bool> followUpDone,
   Value<int> rowid,
 });
 typedef $$ActivitiesTableUpdateCompanionBuilder = ActivitiesCompanion Function({
@@ -8059,6 +8140,8 @@ typedef $$ActivitiesTableUpdateCompanionBuilder = ActivitiesCompanion Function({
   Value<String?> contactName,
   Value<String?> contactDetails,
   Value<String?> followUpText,
+  Value<DateTime?> followUpReminderUtc,
+  Value<bool> followUpDone,
   Value<int> rowid,
 });
 
@@ -8305,6 +8388,16 @@ class $$ActivitiesTableFilterComposer
 
   ColumnFilters<String> get followUpText => $composableBuilder(
     column: $table.followUpText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get followUpReminderUtc => $composableBuilder(
+    column: $table.followUpReminderUtc,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get followUpDone => $composableBuilder(
+    column: $table.followUpDone,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -8584,6 +8677,16 @@ class $$ActivitiesTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<DateTime> get followUpReminderUtc => $composableBuilder(
+    column: $table.followUpReminderUtc,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get followUpDone => $composableBuilder(
+    column: $table.followUpDone,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   $$ConferencesTableOrderingComposer get conferenceId {
     final $$ConferencesTableOrderingComposer composer = $composerBuilder(
       composer: this,
@@ -8715,6 +8818,16 @@ class $$ActivitiesTableAnnotationComposer
 
   GeneratedColumn<String> get followUpText => $composableBuilder(
     column: $table.followUpText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get followUpReminderUtc => $composableBuilder(
+    column: $table.followUpReminderUtc,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get followUpDone => $composableBuilder(
+    column: $table.followUpDone,
     builder: (column) => column,
   );
 
@@ -8950,6 +9063,8 @@ class $$ActivitiesTableTableManager
                 Value<String?> contactName = const Value.absent(),
                 Value<String?> contactDetails = const Value.absent(),
                 Value<String?> followUpText = const Value.absent(),
+                Value<DateTime?> followUpReminderUtc = const Value.absent(),
+                Value<bool> followUpDone = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ActivitiesCompanion(
                 createdAt: createdAt,
@@ -8973,6 +9088,8 @@ class $$ActivitiesTableTableManager
                 contactName: contactName,
                 contactDetails: contactDetails,
                 followUpText: followUpText,
+                followUpReminderUtc: followUpReminderUtc,
+                followUpDone: followUpDone,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -8999,6 +9116,8 @@ class $$ActivitiesTableTableManager
                 Value<String?> contactName = const Value.absent(),
                 Value<String?> contactDetails = const Value.absent(),
                 Value<String?> followUpText = const Value.absent(),
+                Value<DateTime?> followUpReminderUtc = const Value.absent(),
+                Value<bool> followUpDone = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ActivitiesCompanion.insert(
                 createdAt: createdAt,
@@ -9022,6 +9141,8 @@ class $$ActivitiesTableTableManager
                 contactName: contactName,
                 contactDetails: contactDetails,
                 followUpText: followUpText,
+                followUpReminderUtc: followUpReminderUtc,
+                followUpDone: followUpDone,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

@@ -158,6 +158,8 @@ class ActivityRepository {
     String? contactName,
     String? contactDetails,
     String? followUpText,
+    DateTime? followUpReminderUtc,
+    bool followUpDone = false,
   }) => _db.transaction(() async {
     final conference = await (_db.select(
       _db.conferences,
@@ -211,6 +213,8 @@ class ActivityRepository {
             contactName: Value(contactName),
             contactDetails: Value(contactDetails),
             followUpText: Value(followUpText),
+            followUpReminderUtc: Value(followUpReminderUtc?.toUtc()),
+            followUpDone: Value(followUpDone),
             createdAt: now,
             updatedAt: now,
           ),
@@ -453,6 +457,66 @@ class ActivityRepository {
     }
     return update(id, ActivitiesCompanion(title: Value(trimmed)));
   }
+
+  /// Sets or clears the follow-up reminder time (UTC) for [id]
+  /// (P3-05, FR-ACT-08). Setting a new reminder also clears [followUpDone].
+  Future<void> setFollowUpReminder(String id, DateTime? reminderUtc) => update(
+    id,
+    ActivitiesCompanion(
+      followUpReminderUtc: Value(reminderUtc?.toUtc()),
+      followUpDone: reminderUtc == null
+          ? const Value.absent()
+          : const Value(false),
+    ),
+  );
+
+  /// Marks an activity's follow-up action as done or not done
+  /// (P3-05, FR-ACT-08).
+  Future<void> markFollowUpDone(String id, {bool done = true}) =>
+      update(id, ActivitiesCompanion(followUpDone: Value(done)));
+
+  /// Activities in non-archived conferences with a reminder time, not done,
+  /// and a non-blank follow-up action (P3-05, FR-ACT-08).
+  Future<List<Activity>> listPendingReminders() async {
+    final query =
+        _db.select(_db.activities).join([
+            innerJoin(
+              _db.conferences,
+              _db.conferences.id.equalsExp(_db.activities.conferenceId),
+            ),
+          ])
+          ..where(
+            _db.conferences.archivedAt.isNull() &
+                _db.activities.followUpReminderUtc.isNotNull() &
+                _db.activities.followUpDone.equals(false) &
+                _db.activities.followUpText.isNotNull(),
+          )
+          ..orderBy([
+            OrderingTerm.asc(_db.activities.followUpReminderUtc),
+            OrderingTerm.asc(_db.activities.createdAt),
+            OrderingTerm.asc(_db.activities.id),
+          ]);
+    final rows = await query.get();
+    return [
+      for (final row in rows)
+        if ((row.readTable(_db.activities).followUpText ?? '')
+            .trim()
+            .isNotEmpty)
+          row.readTable(_db.activities),
+    ];
+  }
+
+  /// Activities in [conferenceId] that have a follow-up reminder time set
+  /// (P3-05, FR-ACT-08).
+  Future<List<Activity>> listWithFollowUpReminderForConference(
+    String conferenceId,
+  ) =>
+      (_db.select(_db.activities)..where(
+            (a) =>
+                a.conferenceId.equals(conferenceId) &
+                a.followUpReminderUtc.isNotNull(),
+          ))
+          .get();
 
   /// The profile a new recording of this activity uses (FR-QUAL-02).
   Future<RecordingProfile> effectiveProfile(String activityId) async {

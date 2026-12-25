@@ -51,6 +51,8 @@ class Activity {
     this.contactName,
     this.contactDetails,
     this.followUpText,
+    this.followUpReminderUtc,
+    this.followUpDone = false,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -78,6 +80,8 @@ class Activity {
   final String? contactName;
   final String? contactDetails;
   final String? followUpText;
+  final DateTime? followUpReminderUtc;
+  final bool followUpDone;
   final DateTime createdAt;
   final DateTime updatedAt;
 }

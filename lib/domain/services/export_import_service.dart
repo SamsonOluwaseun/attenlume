@@ -425,6 +425,8 @@ class ExportImportService {
             recordingPermissionStatus: a.permission,
             isPrivate: a.isPrivate,
             followUpText: Value(a.followUp),
+            followUpReminderUtc: Value(a.followUpReminderUtc),
+            followUpDone: Value(a.followUpDone),
             createdAt: created,
             updatedAt: created,
           ),
@@ -923,6 +925,8 @@ class _Act {
   DateTime? actualEnd;
   String notes = '';
   String? followUp;
+  DateTime? followUpReminderUtc;
+  bool followUpDone = false;
   final segments = <_Seg>[];
   final photos = <_Pho>[];
   final bookmarks = <_Bm>[];
@@ -1286,6 +1290,8 @@ class _Reader {
           ) ??
           RecordingPermissionStatus.unknown
       ..isPrivate = j['is_private'] == true
+      ..followUpReminderUtc = _time(j['follow_up_reminder_utc'])
+      ..followUpDone = j['follow_up_done'] == true
       ..plannedStart = _time(j['planned_start_utc'])
       ..actualStart = _time(j['actual_start_utc'])
       ..actualEnd = _time(j['actual_end_utc']);

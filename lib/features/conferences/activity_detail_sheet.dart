@@ -6,7 +6,10 @@ import '../../app/theme/tokens.dart';
 import '../../data/local_database/app_database.dart';
 import '../../data/repositories/repository_providers.dart';
 import '../../domain/models/activity.dart';
+import '../../domain/models/conference.dart';
 import '../../domain/models/enums.dart';
+import '../../domain/services/follow_up_reminder.dart';
+import '../../domain/services/follow_up_reminder_scheduler.dart';
 import '../../domain/services/recording_service.dart';
 import '../../domain/services/recording_state.dart';
 import '../../presentation/components/activity_card.dart';
@@ -23,6 +26,9 @@ import '../capture/recording_screen.dart';
 import '../export/export_sheet.dart';
 import '../photos/activity_photos_section.dart';
 import '../playback_review/review_screen.dart';
+import '../reminders/follow_up_reminder_control.dart';
+import '../reminders/follow_up_reminder_picker.dart';
+import '../reminders/follow_up_reminder_providers.dart';
 import '../transcription/transcription_screen.dart';
 
 /// Modal bottom sheet displaying detailed activity metadata, contact details,
@@ -67,12 +73,110 @@ class ActivityDetailSheet extends ConsumerStatefulWidget {
 class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
   late ActivitySummary _summary;
   bool _isImported = false;
+  bool _pickingReminder = false;
 
   @override
   void initState() {
     super.initState();
     _summary = widget.summary;
     _checkImported();
+  }
+
+  Future<void> _pickFollowUpReminder() async {
+    if (_pickingReminder) return;
+    _pickingReminder = true;
+    try {
+      final tz = await resolveFollowUpTimezone(ref, fallback: widget.timezone);
+      if (!mounted) return;
+      final act = _summary.activity;
+      final coordinator = ref.read(followUpReminderCoordinatorProvider);
+      final actRepo = ref.read(activityRepositoryProvider);
+      final confRepo = ref.read(conferenceRepositoryProvider);
+      final picked = await showFollowUpReminderPicker(
+        context,
+        nowUtc: ref.read(followUpClockProvider)(),
+        timezone: tz,
+        currentReminderUtc: act.followUpReminderUtc,
+      );
+      if (picked == null || !mounted) return;
+      final status = await coordinator.setReminder(act.id, picked);
+      if (!mounted) return;
+      switch (status) {
+        case ReminderScheduleStatus.permissionDenied:
+          ref.invalidate(followUpNotificationPermissionProvider);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Notifications are off, so it will show in your '
+                'Follow-ups list without an alert.',
+              ),
+            ),
+          );
+        case ReminderScheduleStatus.unsupported:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Reminder saved. Alerts are not available on this platform, so it '
+                'will show in your Follow-ups list.',
+              ),
+            ),
+          );
+        case ReminderScheduleStatus.expired:
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'That reminder time has already passed, so no alert was '
+                'scheduled. Choose a future time to get an alert.',
+              ),
+            ),
+          );
+        case ReminderScheduleStatus.savedWithoutAlert:
+          Activity? freshAct = act;
+          Conference? conf;
+          try {
+            freshAct = await actRepo.get(act.id) ?? act;
+            conf = await confRepo.get(freshAct.conferenceId);
+          } on Object {
+            freshAct = act;
+            conf = null;
+          }
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                followUpSavedWithoutAlertMessage(
+                  conference: conf,
+                  activity: freshAct,
+                ),
+              ),
+            ),
+          );
+        case ReminderScheduleStatus.queued:
+          ref.invalidate(followUpNotificationPermissionProvider);
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text(followUpQueuedReminderMessage)),
+          );
+        case ReminderScheduleStatus.scheduled:
+          ref.invalidate(followUpNotificationPermissionProvider);
+      }
+      await _refreshSummary();
+    } finally {
+      _pickingReminder = false;
+    }
+  }
+
+  Future<void> _removeFollowUpReminder() async {
+    await ref
+        .read(followUpReminderCoordinatorProvider)
+        .removeReminder(_summary.activity.id);
+    if (mounted) await _refreshSummary();
+  }
+
+  Future<void> _setFollowUpDone(bool done) async {
+    await ref
+        .read(followUpReminderCoordinatorProvider)
+        .markDone(_summary.activity.id, done: done);
+    if (mounted) await _refreshSummary();
   }
 
   Future<void> _checkImported() async {
@@ -141,7 +245,13 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
     if (confirmed != true) return;
 
     final actRepo = ref.read(activityRepositoryProvider);
+    final coordinator = ref.read(followUpReminderCoordinatorProvider);
     await actRepo.delete(act.id);
+    try {
+      await coordinator.onActivityDeleted(act.id);
+    } on Object {
+      // Never block deletion on notification cancellation.
+    }
 
     if (mounted) {
       Navigator.of(context).pop({'deleted': true});
@@ -468,7 +578,7 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
                           ),
                         ],
                         if (act.followUpText != null &&
-                            act.followUpText!.isNotEmpty) ...[
+                            act.followUpText!.trim().isNotEmpty) ...[
                           const Divider(height: TokenSpace.space3),
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -500,6 +610,30 @@ class _ActivityDetailSheetState extends ConsumerState<ActivityDetailSheet> {
                                 ),
                               ),
                             ],
+                          ),
+                          const SizedBox(height: TokenSpace.space2),
+                          FollowUpReminderControl(
+                            reminderUtc: act.followUpReminderUtc,
+                            isDone: act.followUpDone,
+                            nowUtc: ref.read(followUpClockProvider)(),
+                            timezone:
+                                ref
+                                    .watch(followUpTimezoneProvider)
+                                    .asData
+                                    ?.value ??
+                                widget.timezone,
+                            notificationsOff:
+                                ref
+                                    .watch(
+                                      followUpNotificationPermissionProvider,
+                                    )
+                                    .asData
+                                    ?.value ==
+                                false,
+                            onPickReminder: _pickFollowUpReminder,
+                            onRemoveReminder: _removeFollowUpReminder,
+                            onMarkDone: () => _setFollowUpDone(true),
+                            onReopen: () => _setFollowUpDone(false),
                           ),
                         ],
                       ],
